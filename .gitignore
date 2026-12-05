@@ -1,0 +1,18 @@
+# Hesap kodları ve kişisel veriler ASLA repoya girmez
+.kaitis/
+ultra.txt
+pro.txt
+*.token
+*.key
+.env
+.env.*
+.credentials.json
+
+# Claude Code'un ürettiği tip dosyaları (her makinede yeniden oluşur)
+kait/.claude-plugin/types/
+
+# Genel
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

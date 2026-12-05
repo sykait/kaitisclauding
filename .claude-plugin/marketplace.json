@@ -1,0 +1,5 @@
+{
+  "name": "kaitis",
+  "owner": { "name": "kait" },
+  "plugins": [{ "name": "kait", "source": "./kait", "description": "Ultra + Pro otomatik hesap geçişi, Overdrive ve siyah-kırmızı tema." }]
+}
