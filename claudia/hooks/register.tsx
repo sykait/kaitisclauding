@@ -1,12 +1,12 @@
 import { atom,read,update } from 'claude-code'
 import type { EngineInterface,HttpResponse,Register } from 'claude-code'
 
-import type { ClaudiaAccountView,ClaudiaPage,ClaudiaProvView,ClaudiaView } from '../types'
+import type { ClaudiaAccountView,ClaudiaPage,ClaudiaProvView,ClaudiaSectionView,ClaudiaView } from '../types'
 import * as L from './logic'
 import { MENU_ID,renderMenu,type MenuActions } from './menu'
 import * as Q from './prompt'
 import * as P from './providers'
-import { renderStatusLine } from './status'
+import { renderBand,renderStatusLine } from './status'
 
 const COMMAND = 'claudia'
 const LIGHT_AGENT = 'light'
@@ -50,9 +50,11 @@ const INITIAL_VIEW: ClaudiaView = {
 	addSeq: 0,
 	dir: '',
 	promptInfo: '',
+	sections: [],
+	stats: { cost: 0,context: 0,contextPct: 0,turns: 0,busyMs: 0 },
 }
 
-const VIEW = atom({ plugin: 'claudia',key: 'view' } as const,INITIAL_VIEW,{ shape: 'view-2' })
+const VIEW = atom({ plugin: 'claudia',key: 'view' } as const,INITIAL_VIEW,{ shape: 'view-3' })
 
 type Pause = { until: number; forId: string | null; seq: number; cancel: (() => void) | null }
 
@@ -92,6 +94,14 @@ type Runtime = {
 	promptInfo: string
 	/** set while the prompt is exported, so the export holds the engine's own sections */
 	exporting: boolean
+	/** the engine's sections at the last render, for the section list */
+	secs: Omit<ClaudiaSectionView,'off'>[]
+	turnStart: number
+	turns: number
+	busyMs: number
+	cost: number
+	context: number
+	contextPct: number
 }
 
 type Resp = { status: number; ok: boolean; headers: Record<string,string>; text: string }
@@ -129,6 +139,13 @@ const rt: Runtime = {
 	promptOrig: {},
 	promptInfo: '',
 	exporting: false,
+	secs: [],
+	turnStart: 0,
+	turns: 0,
+	busyMs: 0,
+	cost: 0,
+	context: 0,
+	contextPct: 0,
 }
 
 const join = (a: string,b: string) => `${a.replace(/[\\/]+$/,'')}/${b}`
@@ -343,6 +360,16 @@ function provViews(): ClaudiaProvView[] {
 		balance: rt.balance[p.id] ?? '',
 		hasKey: p.key !== '',
 		maxTokens: p.maxTokens,
+		baseUrl: p.url,
+		endpoint: p.endpoint,
+		modelsUrl: p.modelsUrl,
+		balanceUrl: p.balanceUrl,
+		balancePath: p.balancePath,
+		stream: p.stream,
+		systemAs: p.systemAs,
+		headers: Object.keys(p.headers).length ? JSON.stringify(p.headers) : '',
+		body: Object.keys(p.body).length ? JSON.stringify(p.body) : '',
+		modelMap: Object.keys(p.modelMap).length ? JSON.stringify(p.modelMap) : '',
 	}))
 }
 
@@ -374,6 +401,8 @@ function buildView(now: number): ClaudiaView {
 		addSeq: rt.addSeq,
 		dir: rt.dir,
 		promptInfo: rt.promptInfo,
+		sections: rt.secs.map(x => ({ ...x,off: rt.settings.promptOff.includes(x.id) })),
+		stats: { cost: rt.cost,context: rt.context,contextPct: rt.contextPct,turns: rt.turns,busyMs: rt.busyMs },
 	}
 }
 
@@ -393,7 +422,7 @@ function schedulePublish($: EngineInterface) {
 function event($: EngineInterface,text: string,toast: boolean) {
 	rt.lastEvent = text
 	rt.lastEventAt = Date.now()
-	if (toast) {
+	if (toast && rt.settings.toasts) {
 		try {
 			$.ui.toast(`Claudia ▸ ${text}`)
 		} catch {
@@ -799,6 +828,94 @@ async function togglePromptEdit($: EngineInterface) {
 	await publish($)
 }
 
+/** Cost, context and the login's usage from the engine itself; the call is free. */
+async function readSession($: EngineInterface) {
+	try {
+		const u = await $.session.usage()
+		rt.cost = u.cost?.usd ?? rt.cost
+		rt.context = u.context.tokens ?? rt.context
+		rt.contextPct = u.context.percent ?? rt.contextPct
+		if (routable()[0] === L.BASE) {
+			const prev = rt.usage[L.BASE]
+			// a header reading of the last minute is newer and has every window
+			if (!prev || Date.now() - prev.updatedAt > 60_000) {
+				const seen = L.sessionUsage(u.rateLimits,prev,Date.now())
+				if (seen) rt.usage[L.BASE] = seen
+			}
+		}
+	} catch {
+		// no figures yet
+	}
+}
+
+async function setToken($: EngineInterface,id: string,text: string) {
+	await ready($)
+	rt.addSeq++
+	const path = join(rt.dir,`${id}.txt`)
+	if (text.trim() === '') {
+		if (await $.fs.exists(path)) await $.fs.remove(path)
+		await loadTokens($)
+		event($,`${L.label(id)} token removed.`,false)
+	} else {
+		const token = L.cleanToken(text)
+		if (!token) event($,'That is not a Claude token (sk-ant-...). Get one with: claude setup-token',false)
+		else {
+			await $.fs.write(path,`${token}\n`)
+			await loadTokens($)
+			event($,`${L.label(id)} token saved.`,false)
+		}
+	}
+	await publish($)
+}
+
+type TextField = 'url' | 'endpoint' | 'modelsUrl' | 'balanceUrl' | 'balancePath'
+type JsonField = 'headers' | 'body' | 'modelMap'
+
+function parseJsonField(text: string): Record<string,unknown> | string {
+	if (text.trim() === '') return {}
+	try {
+		const v: unknown = JSON.parse(text)
+		return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string,unknown>) : 'needs a JSON object: {"name": "value"}'
+	} catch (err) {
+		return `not valid JSON: ${errText(err)}`
+	}
+}
+
+async function setProvJson($: EngineInterface,field: JsonField,text: string) {
+	const v = parseJsonField(text)
+	if (typeof v === 'string') {
+		event($,`${field} ${v}`,false)
+		rt.addSeq++
+		await publish($)
+		return
+	}
+	await editSel($,p => void ((p as Record<JsonField,unknown>)[field] = v),`${field} set.`)
+}
+
+async function toggleSection($: EngineInterface,id: string) {
+	const off = rt.settings.promptOff.includes(id)
+	await changeSettings($,s => void (s.promptOff = off ? s.promptOff.filter(x => x !== id) : [...s.promptOff,id]),off ? `Section ${id} is sent again.` : `Section ${id} is no longer sent.`)
+}
+
+async function runSkill($: EngineInterface,name: string) {
+	try {
+		await $.command.run({ command: `claudia:${name}` })
+		event($,`Started /claudia:${name}.`,false)
+	} catch (err) {
+		event($,`Could not start /claudia:${name}: ${errText(err)}`,true)
+	}
+}
+
+const statsText = () =>
+	[
+		`Claudia session · lazy ${rt.settings.lazy}`,
+		`- cost: $${rt.cost.toFixed(2)}`,
+		`- context: ${rt.context} tokens (${Math.round(rt.contextPct)}%)`,
+		`- turns: ${rt.turns}`,
+		`- agent time: ${L.fmtDuration(rt.busyMs)}`,
+		`- provider: ${rt.conf.active ?? 'Claude accounts'}`,
+	].join('\n')
+
 const THRESHOLD_STEPS = [80,85,90,95,98,100]
 
 function makeActions($: EngineInterface): MenuActions {
@@ -889,7 +1006,43 @@ function makeActions($: EngineInterface): MenuActions {
 			event($,`Prompt exported again, the old one is ${promptPath()}.bak`,false)
 			await publish($)
 		},
-		cycleLazy: () => setLazy($,cycle(Q.LEVELS,rt.settings.lazy)),
+		setLazy: (level: Q.Level) => setLazy($,level),
+		toggleLazyMap: async () => {
+			await changeSettings($,s => void (s.lazyMap = !s.lazyMap),rt.settings.lazyMap ? 'Codebase map off.' : 'Codebase map on (next conversation or /clear).')
+			$.ui.invalidate('prompt.context')
+		},
+		toggleLazySubagents: () => changeSettings($,s => void (s.lazySubagents = !s.lazySubagents),rt.settings.lazySubagents ? 'Subagents no longer get the lazy rules.' : 'Subagents get the lazy rules.'),
+		runSkill: (name: string) => runSkill($,name),
+		copyStats: async (surface: string) => {
+			const r = await $.ui.copy({ text: statsText(),surface: surface as Parameters<EngineInterface['ui']['copy']>[0]['surface'] })
+			event($,r.isCopied ? 'Session stats copied.' : `Copy failed: ${'reason' in r ? r.reason : ''}`,false)
+		},
+		setContinueText: (text: string) => {
+			rt.addSeq++
+			return changeSettings($,s => void (s.continueText = text.trim() || L.DEFAULTS.continueText),`Auto continue sends "${text.trim() || L.DEFAULTS.continueText}".`)
+		},
+		setToken: (id: string,text: string) => setToken($,id,text),
+		setProvText: (field: TextField,text: string) => {
+			rt.addSeq++
+			return editSel($,p => void (p[field] = text.trim()),`${field} ${text.trim() ? 'set' : 'cleared'}.`)
+		},
+		setProvJson: (field: JsonField,text: string) => setProvJson($,field,text),
+		toggleStream: () => editSel($,p => void (p.stream = !p.stream),'Streaming changed.'),
+		cycleSystemAs: () => editSel($,p => void (p.systemAs = cycle(['','instructions','developer'] as const,p.systemAs)),'System prompt placement changed.'),
+		toggleSection: (id: string) => toggleSection($,id),
+		restoreSections: () => changeSettings($,s => void (s.promptOff = []),'Every section is sent again.'),
+		toggleBand: () => changeSettings($,s => void (s.band = !s.band),rt.settings.band ? 'Band hidden.' : 'Band shown above the prompt.'),
+		toggleStatusLine: () => changeSettings($,s => void (s.statusLine = !s.statusLine),rt.settings.statusLine ? 'Status line row hidden.' : 'Status line row shown.'),
+		toggleToasts: () => changeSettings($,s => void (s.toasts = !s.toasts),rt.settings.toasts ? 'Toasts off.' : 'Toasts on.'),
+		openFolder: async () => {
+			const ok = await openFile($,rt.dir)
+			event($,ok ? `Opened ${rt.dir}` : `Open ${rt.dir}`,!ok)
+		},
+		openMenu: async (p: ClaudiaPage) => {
+			rt.page = p
+			await publish($)
+			await $.ui.open({ id: MENU_ID,title: 'Claudia',focus: true,closeOnEscape: true,rows: 40 })
+		},
 		close: () => $.ui.close({ id: MENU_ID }).then(() => undefined),
 	}
 }
@@ -915,6 +1068,7 @@ async function refresh($: EngineInterface) {
 		rt.settings = L.normalizeSettings(await $.store.get('settings'))
 		await loadTokens($)
 		await loadConf($)
+		await readSession($)
 		if (rt.page === 'prompt') await readPromptInfo($)
 	} catch {
 		// next tick
@@ -940,6 +1094,7 @@ async function startSession($: EngineInterface) {
 	})
 	const p = activeProv()
 	if (p) void refreshBalance($,p.id)
+	await readSession($)
 	await publish($)
 }
 
@@ -1113,9 +1268,21 @@ export const register: Register = on => {
 		return { turnId: e.turnId,index: e.index,answer: text,toolUses: [],stopReason: 'end_turn',usage: null }
 	})
 
+	on('turn.start',async ($,e,next) => {
+		rt.turnStart = Date.now()
+		return next(e)
+	}).catch(($,e,next) => next(e))
+
 	on('turn.complete',async ($,e,next) => {
 		const r = await next(e)
+		if (rt.turnStart) {
+			rt.busyMs += Date.now() - rt.turnStart
+			rt.turns++
+			rt.turnStart = 0
+		}
 		await afterTurn($,e.reason)
+		await readSession($)
+		schedulePublish($)
 		return r
 	})
 
@@ -1136,8 +1303,12 @@ export const register: Register = on => {
 		const r = await next(e)
 		if (rt.exporting) return r
 		await ready($)
+		const seen = r.sections.map(x => ({ id: x.id,chars: x.text.length,scope: x.scope }))
+		if (seen.map(x => x.id).join() !== rt.secs.map(x => x.id).join()) schedulePublish($)
+		rt.secs = seen
 		let secs: Q.Sec[] = [...r.sections]
 		if (rt.settings.promptEdit) secs = await editedSections($,secs)
+		if (rt.settings.promptOff.length) secs = secs.filter(x => !rt.settings.promptOff.includes(x.id))
 		if (overdriveOn()) secs.push({ id: 'claudia:overdrive',text: OVERDRIVE_SECTION,scope: 'session' })
 		const lazy = lazySection()
 		if (lazy) secs.push({ id: 'claudia:lazy',text: lazy,scope: 'session' })
@@ -1147,14 +1318,14 @@ export const register: Register = on => {
 	on('prompt.context',async ($,e,next) => {
 		const r = await next(e)
 		await ready($)
-		if (rt.settings.lazy === 'off') return r
+		if (rt.settings.lazy === 'off' || !rt.settings.lazyMap) return r
 		const map = await codeMap($)
 		return map ? { ...r,blocks: [...r.blocks,{ name: 'codebaseMap',text: map }] } : r
 	}).catch(($,e,next) => next(e))
 
 	on('agent.spawn',async ($,e,next) => {
 		await ready($)
-		const lazy = lazySection()
+		const lazy = rt.settings.lazySubagents ? lazySection() : ''
 		return next(lazy ? { ...e,prompt: `${lazy}\n\n---\n\n${e.prompt}` } : e)
 	}).catch(($,e,next) => next(e))
 
@@ -1172,7 +1343,7 @@ export const register: Register = on => {
 	on('ui.render',{ component: 'StatusLine' },async ($,e,next) => {
 		const view = await read($,VIEW)
 		const rest = await next(e)
-		return renderStatusLine($,e,view,rest)
+		return view.settings.statusLine ? renderStatusLine($,e,view,rest) : rest
 	}).catch(($,e,next) => next(e))
 
 	on('ui.render',{ component: 'Underlay' },async ($,e,next) => {
@@ -1188,19 +1359,20 @@ export const register: Register = on => {
 		)
 	}).catch(($,e,next) => next(e))
 
-	// Overdrive's fire on the main screen, where there is no underlay: a band of
-	// embers rising just above the prompt.
+	// The band above the prompt: lazy mode's level, the session's figures and the skills; under it,
+	// Overdrive's fire on the main screen, where there is no underlay.
 	on('ui.render',{ component: 'AbovePrompt' },async ($,e,next) => {
 		const view = await read($,VIEW)
-		if (!view.settings.overdrive || !view.settings.fire || view.activeProv || e.viewport?.isFullscreen === true) return next(e)
-		const tbl = $.ui.resolve(e)
-		if (!('Client' in tbl)) return next(e)
 		const props = e.props as { bodyColumns?: number; hasSurvey?: boolean }
 		if (props.hasSurvey === true) return next(e)
+		const tbl = $.ui.resolve(e)
+		const fire = view.settings.overdrive && view.settings.fire && !view.activeProv && e.viewport?.isFullscreen !== true && 'Client' in tbl
+		if (!view.settings.band && !fire) return next(e)
 		const cols = Math.max(20,props.bodyColumns ?? e.viewport?.columns ?? 80)
 		return (
 			<tbl.Box flexDirection="column">
-				<tbl.Client key="band-fire" module="./fire.tsx" props={{ mode: 'band' }} width={cols} height={3} />
+				{view.settings.band && renderBand($,e,view,makeActions($),cols)}
+				{fire && 'Client' in tbl && <tbl.Client key="band-fire" module="./fire.tsx" props={{ mode: 'band' }} width={cols} height={3} />}
 			</tbl.Box>
 		)
 	}).catch(($,e,next) => next(e))

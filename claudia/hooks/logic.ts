@@ -21,6 +21,17 @@ export type Settings = {
 	lazy: Level
 	/** send the edited system prompt file */
 	promptEdit: boolean
+	/** give the lazy rules to subagents too */
+	lazySubagents: boolean
+	/** add the codebase map to the first message */
+	lazyMap: boolean
+	/** system prompt sections never sent */
+	promptOff: string[]
+	/** Claudia's row above the prompt */
+	band: boolean
+	/** Claudia's row in the status line */
+	statusLine: boolean
+	toasts: boolean
 }
 
 export const DEFAULTS: Settings = {
@@ -34,6 +45,12 @@ export const DEFAULTS: Settings = {
 	continueText: 'continue',
 	lazy: 'full',
 	promptEdit: false,
+	lazySubagents: true,
+	lazyMap: true,
+	promptOff: [],
+	band: true,
+	statusLine: true,
+	toasts: true,
 }
 
 export const KNOWN_ACCOUNTS = ['ultra','pro'] as const
@@ -55,10 +72,24 @@ export type Usage = {
 	updatedAt: number
 }
 
+export type SessionLimit = { kind: string; percentUsed: number; resetsAt?: string }
+
+/** The engine's own last reading of the session's login, as a Usage; null when it has none. */
+export function sessionUsage(limits: readonly SessionLimit[],prev: Usage | undefined,now: number): Usage | null {
+	if (!limits.length) return null
+	const windows: Record<string,Win> = {}
+	for (const l of limits) {
+		const name = l.kind === 'five_hour' ? '5h' : l.kind === 'seven_day' ? '7d' : l.kind
+		const at = l.resetsAt ? Date.parse(l.resetsAt) : 0
+		windows[name] = { util: round1(l.percentUsed),resetAt: Number.isFinite(at) ? at : 0 }
+	}
+	return { windows,limitedUntil: prev?.limitedUntil ?? 0,badToken: false,updatedAt: now }
+}
+
 export const emptyUsage = (): Usage => ({ windows: {},limitedUntil: 0,badToken: false,updatedAt: 0 })
 
 export function normalizeSettings(raw: unknown): Settings {
-	const s: Settings = { ...DEFAULTS,order: [...DEFAULTS.order] }
+	const s: Settings = { ...DEFAULTS,order: [...DEFAULTS.order],promptOff: [] }
 	if (raw === null || typeof raw !== 'object') return s
 	const r = raw as Record<string,unknown>
 	if (r.mode === 'switch' || r.mode === 'wait' || r.mode === 'off') s.mode = r.mode
@@ -69,11 +100,12 @@ export function normalizeSettings(raw: unknown): Settings {
 		s.order = unique
 	}
 	if (typeof r.threshold === 'number' && Number.isFinite(r.threshold)) s.threshold = clamp(Math.round(r.threshold),50,100)
-	for (const k of ['returnToPrimary','overdrive','fire','autoContinue','promptEdit'] as const) {
+	for (const k of ['returnToPrimary','overdrive','fire','autoContinue','promptEdit','lazySubagents','lazyMap','band','statusLine','toasts'] as const) {
 		if (typeof r[k] === 'boolean') s[k] = r[k]
 	}
 	if (typeof r.continueText === 'string' && r.continueText.trim() !== '') s.continueText = r.continueText.trim().slice(0,200)
 	if ((LEVELS as readonly unknown[]).includes(r.lazy)) s.lazy = r.lazy as Level
+	if (Array.isArray(r.promptOff)) s.promptOff = [...new Set(r.promptOff.filter((x): x is string => typeof x === 'string' && x !== ''))].slice(0,200)
 	return s
 }
 
@@ -220,7 +252,7 @@ export function isLightRequest(body: string): boolean {
 	return false
 }
 
-export const LABELS: Record<string,string> = { ultra: 'ULTRA',pro: 'PRO',[BASE]: 'SESSION' }
+export const LABELS: Record<string,string> = { ultra: 'ULTRA',pro: 'PRO',[BASE]: 'LOGIN' }
 export const label = (id: string | null | undefined) => (id ? LABELS[id] ?? id.toUpperCase() : '—')
 
 /** "2 h 14 min", "14 min", "<1 min", "3 d 2 h" */

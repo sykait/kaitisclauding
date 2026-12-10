@@ -23,7 +23,7 @@ Installed from a local folder, edits load with `/reload-plugins`.
 
 ## Commands
 
-- `/claudia`: the menu. `a` Accounts, `p` Providers, `s` System prompt & mode. Letters and digits change settings, Esc closes.
+- `/claudia`: the panel, where every option lives. `a` Accounts, `p` Providers, `s` System prompt, `l` Lazy mode, `g` General. Letters and digits act, the page scrolls, Esc closes.
 - `/claudia status`: everything as text.
 - `/claudia provider <id>`: send every model request to that provider. `/claudia provider off`: back to the Claude accounts.
 - `/claudia model <id>`: the active provider's main model.
@@ -112,7 +112,7 @@ Approve in the browser with the right account and save the `sk-ant-oat01-...` to
 - Ultra: `~/.claudia/ultra.txt`
 - Pro: `~/.claudia/pro.txt`
 
-Tokens are read within 30 seconds, or at once with `8` on the Accounts page.
+Or paste each token into the **Ultra token** / **Pro token** field on the Accounts page (an empty field removes it). Files are read within 30 seconds, or at once with `8`. The **LOGIN** row is Claude Code's own login, used when no token is set; its usage comes from the engine's last reply.
 
 - Each request goes on the account that is free: Ultra first, Pro once Ultra reaches the threshold (95% by default), back to Ultra when it resets. The 5-hour and weekly windows count the same.
 - When both are full Claudia waits for the first reset, then sends "continue" by itself.
@@ -122,13 +122,15 @@ Tokens are read within 30 seconds, or at once with `8` on the Accounts page.
 
 ## System prompt
 
-On the **System prompt & mode** page (`s`): `d` turns the edited prompt on and writes `~/.claudia/system-prompt.md` the first time, `o` opens it, `y` exports it again (the old file becomes `.bak`).
+On the **System prompt** page (`s`): `d` turns the edited prompt on and writes `~/.claudia/system-prompt.md` the first time, `o` opens it, `y` exports it again (the old file becomes `.bak`). The page also lists every section Claude Code sends: press one to stop or start sending it (works with or without the file), `c` sends them all again.
 
 Every section of the prompt sits under a marker line. Change a section and it goes with your text on every request; sections you leave alone stay live (date, git status, tools). Delete a section with its marker and it is not sent. Add your own with `<!-- claudia:section id=my-rules scope=session -->`. Remove every marker and the file alone becomes the system prompt. A save takes effect on the next request.
 
 ## Lazy mode
 
-On by default at `full`. `l` on the System prompt page, or `/claudia mode`, cycles `off`, `lite`, `full`, `ultra`; saying "normal mode" alone turns it off. The rules ride in the system prompt and in every subagent's task, and the first message carries a short map of the repo's top-level definitions so existing code gets reused. Skills: `/claudia:review`, `/claudia:audit`, `/claudia:debt`, `/claudia:help`.
+On by default at `full`. Pick the level on the **Lazy mode** page (`1` off, `2` lite, `3` full, `4` ultra), on the band above the prompt, or with `/claudia mode <level>`; saying "normal mode" alone turns it off. The rules ride in the system prompt and in every subagent's task (`v` toggles that), and the first message carries a short map of the repo's top-level definitions so existing code gets reused (`m` toggles that). The page starts the skills (`r` Review, `t` Audit, `d` Debt, `h` Help) and shows this session's cost, context, turns and agent time (`c` copies them).
+
+The band above the prompt shows the level buttons, the session's figures and Review / Audit / Claudia buttons. Hide it, the status line row or toasts on the **General** page (`g`).
 
 ## Files
 

@@ -173,6 +173,14 @@ describe('requests and tokens',() => {
 	})
 })
 
+describe('the login\'s own reading',() => {
+	test('engine rate limits become windows',async () => {
+		const u = L.sessionUsage([{ kind: 'five_hour',percentUsed: 42.5,resetsAt: '2026-12-01T12:00:00Z' },{ kind: 'seven_day',percentUsed: 7 }],undefined,NOW)
+		expect(u!.windows).toEqual({ '5h': { util: 42.5,resetAt: Date.UTC(2026,11,1,12) },'7d': { util: 7,resetAt: 0 } })
+		expect(L.sessionUsage([],undefined,NOW)).toBe(null)
+	})
+})
+
 describe('formatting',() => {
 	test('durations read short',async () => {
 		expect(L.fmtDuration(30_000)).toBe('<1 min')

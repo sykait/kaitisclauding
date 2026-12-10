@@ -24,6 +24,11 @@ test('the menu adds a provider, fetches its models, picks one and uses it, on ev
 	on('session.id',() => ({ value: 'sid-1' }))
 	on('ui.toast',() => ({ value: undefined }))
 	on('ui.invalidate',() => ({ value: undefined }))
+	const ran: string[] = []
+	on('command.run',($,e) => {
+		ran.push(e.command)
+		return {}
+	})
 	on('http.fetch',($,e) => {
 		asked.push(`${e.url} ${e.init?.headers?.authorization ?? ''}`)
 		const text = e.url.endsWith('/models') ? JSON.stringify({ data: [{ id: 'gpt-b' },{ id: 'gpt-a' }] }) : JSON.stringify({ data: { total_credits: 5,total_usage: 1.5 } })
@@ -51,13 +56,76 @@ test('the menu adds a provider, fetches its models, picks one and uses it, on ev
 		await ui.press({ key: 'use' })
 		expect(conf().active).toBe(null)
 
-		await ui.press({ key: 'tab-prompt' })
+		await ui.press({ key: 'tab-lazy' })
 		expect((await ui.find({ type: 'Text',text: /^LAZY MODE$/ }))?.text).toBe('LAZY MODE')
-		await ui.press({ key: 'lazy' })
-		expect((await ui.find({ type: 'Text',text: /^ ultra$/ }))?.text).toBe(' ultra')
-		for (let i = 0; i < 3; i++) await ui.press({ key: 'lazy' })
-		expect((await ui.find({ type: 'Text',text: /^ full$/ }))?.text).toBe(' full')
+		expect((await ui.find({ key: 'lv-full' }))?.text).toBe('[full]')
+		await ui.press({ key: 'lv-ultra' })
+		expect((await ui.find({ key: 'lv-ultra' }))?.text).toBe('[ultra]')
+		expect((await ui.find({ key: 'lv-full' }))?.text).toBe(' full ')
+		await ui.press({ key: 'lv-off' })
+		expect((await ui.find({ key: 'lv-off' }))?.text).toBe('[off]')
+		await ui.press({ key: 'lv-full' })
+		await ui.press({ key: 'sk-review' })
+		expect(ran).toContain('claudia:review')
 		await ui.press({ key: 'tab-accounts' })
 		await ui.unmount()
 	}
+})
+
+test('tokens, provider fields and the band, from the panel',async ($,on) => {
+	mock.clock(on,{ now: Date.UTC(2026,11,10) })
+	mock.store(on)
+	mock.env(on,{ CLAUDIA_HOME: '/home/me/.claudia' })
+	const files: Record<string,string> = {}
+	const at = (end: string) => Object.entries(files).find(([k]) => k.replace(/\\/g,'/').endsWith(end))?.[1]
+	on('fs.exists',($,e) => ({ value: e.path in files }))
+	on('fs.read',($,e) => (e.path in files ? { value: files[e.path]! } : { deny: 'ENOENT' }))
+	on('fs.write',($,e) => {
+		files[e.path] = e.text
+		return { value: undefined }
+	})
+	on('fs.remove',($,e) => {
+		delete files[e.path]
+		return { value: undefined }
+	})
+	on('session.id',() => ({ value: 'sid' }))
+	on('ui.toast',() => ({ value: undefined }))
+	on('ui.invalidate',() => ({ value: undefined }))
+	on('http.fetch',() => ({ value: { status: 200,ok: true,headers: {},text: '{"data":[]}' } }))
+	const tok = `sk-ant-oat01-${'a'.repeat(40)}`
+
+	const ui = await $.ui.mount({ ...PANE,surface: 'terminal' })
+	await ui.input({ key: 'tok-ultra-0',text: `  ${tok}  ` })
+	expect(at('/.claudia/ultra.txt')).toBe(`${tok}\n`)
+	expect((await ui.find({ type: 'Text',text: /^ULTRA/ }))?.text).toBe('ULTRA    ')
+	await ui.input({ key: 'tok-ultra-1',text: 'nonsense' })
+	expect((await ui.find({ type: 'Text',text: /not a Claude token/ }))?.text).toContain('not a Claude token')
+	await ui.input({ key: 'tok-ultra-2',text: '' })
+	expect(at('/.claudia/ultra.txt')).toBe(undefined)
+
+	await ui.press({ key: 'tab-providers' })
+	await ui.input({ key: 'add-3',text: 'https://relay.example.com/v1 sk-x' })
+	const conf = () => JSON.parse(at('/.claudia/providers.json') ?? 'null')
+	await ui.input({ key: 'hdr-relay-4',text: '{"x-team": "core", "x-drop": null}' })
+	expect(conf().providers[0].headers).toEqual({ 'x-team': 'core','x-drop': null })
+	await ui.input({ key: 'body-relay-4',text: '[1,2]' })
+	expect((await ui.find({ type: 'Text',text: /needs a JSON object/ }))?.text).toContain('body needs a JSON object')
+	await ui.input({ key: 'end-relay-5',text: 'https://relay.example.com/x/{model}/chat' })
+	await ui.press({ key: 'stream' })
+	expect([conf().providers[0].endpoint,conf().providers[0].stream]).toEqual(['https://relay.example.com/x/{model}/chat',false])
+	await ui.unmount()
+
+	const band = await $.ui.mount({
+		plugin: 'claudia',
+		component: 'AbovePrompt',
+		surface: 'terminal',
+		props: { hasSurvey: false,isCollapsed: false,isWorking: false,maxRows: 10,bodyColumns: 100,scroll: { offset: 0,bodyRows: 10 },view: {} },
+	})
+	await band.press({ key: 'band-lite' })
+	expect(JSON.stringify(await band.findAll({ type: 'Button' }))).toContain('band-lite')
+	const p2 = await $.ui.mount({ ...PANE,surface: 'terminal' })
+	await p2.press({ key: 'tab-lazy' })
+	expect((await p2.find({ key: 'lv-lite' }))?.text).toBe('[lite]')
+	await p2.unmount()
+	await band.unmount()
 })

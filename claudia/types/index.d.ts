@@ -22,6 +22,12 @@ export type ClaudiaSettingsView = {
 	continueText: string
 	lazy: 'off' | 'lite' | 'full' | 'ultra'
 	promptEdit: boolean
+	lazySubagents: boolean
+	lazyMap: boolean
+	promptOff: string[]
+	band: boolean
+	statusLine: boolean
+	toasts: boolean
 }
 
 export type ClaudiaProvView = {
@@ -37,9 +43,33 @@ export type ClaudiaProvView = {
 	balance: string
 	hasKey: boolean
 	maxTokens: number
+	/** the raw fields, for editing */
+	baseUrl: string
+	endpoint: string
+	modelsUrl: string
+	balanceUrl: string
+	balancePath: string
+	stream: boolean
+	systemAs: string
+	/** JSON text */
+	headers: string
+	body: string
+	modelMap: string
 }
 
-export type ClaudiaPage = 'accounts' | 'providers' | 'prompt'
+export type ClaudiaSectionView = { id: string; chars: number; scope: string; off: boolean }
+
+export type ClaudiaStats = {
+	/** what the session cost so far, as /cost says */
+	cost: number
+	/** tokens in the context window now */
+	context: number
+	contextPct: number
+	turns: number
+	busyMs: number
+}
+
+export type ClaudiaPage = 'accounts' | 'providers' | 'prompt' | 'lazy' | 'general'
 
 export type ClaudiaView = {
 	settings: ClaudiaSettingsView
@@ -67,6 +97,8 @@ export type ClaudiaView = {
 	addSeq: number
 	dir: string
 	promptInfo: string
+	sections: ClaudiaSectionView[]
+	stats: ClaudiaStats
 }
 
 declare module 'claude-code' {
