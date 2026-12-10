@@ -5,14 +5,18 @@ import * as L from './logic'
 import type { MenuActions } from './menu'
 import { C } from './palette'
 import { LEVELS } from './prompt'
+import { fmtTokens,level,meter } from './ui'
+
+type RenderEvent = Parameters<EngineInterface['ui']['resolve']>[0]
 
 /** One Claudia row above whatever the status line already draws. */
-export function renderStatusLine($: EngineInterface,e: Parameters<EngineInterface['ui']['resolve']>[0],view: ClaudiaView,rest: RenderChildren) {
+export function renderStatusLine($: EngineInterface,e: RenderEvent,view: ClaudiaView,rest: RenderChildren) {
 	const { Box,Text } = $.ui.resolve(e)
 	const now = Date.now()
 	const s = view.settings
 	const parts: RenderChildren[] = []
 	const using = view.providers.find(p => p.id === view.activeProv)
+	const divider = <Text color={C.line}>{'  │  '}</Text>
 
 	parts.push(
 		<Text color={C.accent} bold>
@@ -21,19 +25,23 @@ export function renderStatusLine($: EngineInterface,e: Parameters<EngineInterfac
 	)
 
 	if (using) {
+		parts.push(divider)
 		parts.push(
 			<Text color={C.text}>
-				{'  '}● {using.id}
-				{using.model ? ` · ${using.model}` : ''}
-				{using.balance ? ` · ${using.balance}` : ''}
+				● {using.id}
+				<Text color={C.dim}>
+					{using.model ? ` · ${using.model}` : ''}
+					{using.balance && /\d/.test(using.balance) ? ` · ${using.balance}` : ''}
+				</Text>
 			</Text>,
 		)
 	} else {
-		if (s.mode === 'off') parts.push(<Text color={C.dim}> watch mode</Text>)
+		if (s.mode === 'off') parts.push(<Text color={C.dim}> watching</Text>)
 		if (view.pausedUntil > now) {
+			parts.push(divider)
 			parts.push(
 				<Text color={C.warn}>
-					{' '}accounts full → {L.fmtClock(view.pausedUntil,now)} ({L.fmtDuration(view.pausedUntil - now)})
+					full → {L.fmtClock(view.pausedUntil,now)} ({L.fmtDuration(view.pausedUntil - now)})
 				</Text>,
 			)
 		}
@@ -41,23 +49,43 @@ export function renderStatusLine($: EngineInterface,e: Parameters<EngineInterfac
 			if (!a.hasToken && a.id !== L.BASE) continue
 			const isActive = a.id === view.active || (view.active === null && a.id === L.BASE)
 			const isLight = s.overdrive && a.id === view.light && a.id !== view.active
-			const mark = isActive ? '●' : isLight ? '◆' : '○'
-			const color = a.state === 'full' || a.state === 'limited' ? C.warn : a.state === 'bad-token' ? C.err : isActive ? C.text : C.dim
-			const windows = a.windows.length === 0 ? ' —' : a.windows.map(w => ` ${L.windowLabel(w.name)} ${Math.round(w.util)}%`).join('')
+			const main = a.windows[0]
+			const tone = a.state === 'bad-token' ? C.err : main ? ({ ok: C.ok,warn: C.warn,err: C.err })[level(main.util,s.threshold)] : C.dim
+			parts.push(divider)
 			parts.push(
-				<Text color={color}>
-					{'  '}
-					{mark} {a.label}
-					{windows}
-					{a.state === 'bad-token' ? ' bad token' : ''}
+				<Text>
+					<Text color={isActive ? C.text : C.dim} bold={isActive}>
+						{isActive ? '●' : isLight ? '◆' : '○'} {a.label}
+					</Text>
+					{main ? (
+						<Text>
+							{' '}
+							{meter(main.util,8,s.threshold).map(x => (
+								<Text color={x.tone === 'fill' ? tone : x.tone === 'mark' ? C.warn : C.line}>{x.text}</Text>
+							))}
+							<Text color={tone}> {Math.round(main.util)}%</Text>
+							<Text color={C.dim}>{a.windows.slice(1).map(w => ` · ${L.windowLabel(w.name)} ${Math.round(w.util)}%`).join('')}</Text>
+						</Text>
+					) : (
+						<Text color={C.dim}> —</Text>
+					)}
+					{a.state === 'bad-token' ? <Text color={C.err}> bad token</Text> : null}
 				</Text>,
 			)
 		}
-		if (s.overdrive) parts.push(<Text color={C.accent} bold>{'  '}OVERDRIVE</Text>)
+		if (s.overdrive) parts.push(<Text color={C.accent} bold>{'  OVERDRIVE'}</Text>)
 	}
 
-	if (s.lazy !== 'off') parts.push(<Text color={C.dim}>{'  '}lazy:{s.lazy}</Text>)
-	if (s.promptEdit) parts.push(<Text color={C.dim}>{'  '}prompt:edited</Text>)
+	if (s.lazy !== 'off' || s.promptEdit) {
+		parts.push(divider)
+		parts.push(
+			<Text color={C.dim}>
+				{s.lazy !== 'off' ? `lazy ${s.lazy}` : ''}
+				{s.lazy !== 'off' && s.promptEdit ? ' · ' : ''}
+				{s.promptEdit ? 'edited prompt' : ''}
+			</Text>,
+		)
+	}
 
 	return (
 		<Box flexDirection="column">
@@ -67,37 +95,45 @@ export function renderStatusLine($: EngineInterface,e: Parameters<EngineInterfac
 	)
 }
 
-export const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
-
-/** The row above the prompt: lazy mode's level, the session's figures, the skills and the menu. */
-export function renderBand($: EngineInterface,e: Parameters<EngineInterface['ui']['resolve']>[0],view: ClaudiaView,act: MenuActions,cols: number) {
+/** The row above the prompt: lazy mode's level, the session's figures, the skills and the panel. */
+export function renderBand($: EngineInterface,e: RenderEvent,view: ClaudiaView,act: MenuActions,cols: number) {
 	const { Box,Text,Button } = $.ui.resolve(e)
 	const s = view.settings
 	const st = view.stats
 	const using = view.providers.find(p => p.id === view.activeProv)
 	// a graphical surface draws Buttons wider than their cells: a width in cells would wrap there
 	const width = e.surface === 'terminal' ? cols : undefined
+	const divider = <Text color={C.line}>│</Text>
 	return (
-		<Box flexDirection="row" gap={2} width={width}>
-			<Box flexDirection="row" gap={1}>
-				<Text color={s.lazy === 'off' ? C.dim : C.accent}>● lazy</Text>
-				{LEVELS.map(level =>
-					level === s.lazy ? (
-						<Button key={`band-${level}`} variant="primary" label={level} onPress={() => act.setLazy(level)} />
-					) : (
-						<Button key={`band-${level}`} plain dimColor label={level} onPress={() => act.setLazy(level)} />
-					),
-				)}
+		<Box flexDirection="row" columnGap={1} width={width} alignItems="center">
+			<Text color={C.accent} bold>
+				▲ Claudia
+			</Text>
+			{divider}
+			<Box flexDirection="row">
+				{LEVELS.map(lv => (
+					<Button key={`band-${lv}`} plain onPress={() => act.setLazy(lv)}>
+						<Text {...(lv === s.lazy ? { backgroundColor: lv === 'off' ? C.dim : C.accent,color: C.inverse,bold: true } : { color: C.dim })}>{` ${lv} `}</Text>
+					</Button>
+				))}
 			</Box>
-			<Text color={C.text}>${st.cost.toFixed(2)}</Text>
+			{divider}
+			<Text color={C.ok}>${st.cost.toFixed(2)}</Text>
 			<Text color={C.dim}>
 				{fmtTokens(st.context)} ctx · {st.turns} {st.turns === 1 ? 'turn' : 'turns'} · {L.fmtDuration(st.busyMs)}
 			</Text>
-			{using ? <Text color={C.accent}>{using.id}</Text> : null}
+			{using ? divider : null}
+			{using ? <Text color={C.accent}>● {using.id}</Text> : null}
 			<Box flexGrow={1} />
-			<Button key="band-review" plain label="Review" onPress={() => act.runSkill('review')} />
-			<Button key="band-audit" plain label="Audit" onPress={() => act.runSkill('audit')} />
-			<Button key="band-menu" plain label="Claudia" onPress={() => act.openMenu('lazy')} />
+			<Button key="band-review" plain onPress={() => act.runSkill('review')}>
+				<Text color={C.text}>Review</Text>
+			</Button>
+			<Button key="band-audit" plain onPress={() => act.runSkill('audit')}>
+				<Text color={C.text}>Audit</Text>
+			</Button>
+			<Button key="band-menu" plain onPress={() => act.openMenu('lazy')}>
+				<Text color={C.accent}>⚙ Claudia</Text>
+			</Button>
 		</Box>
 	)
 }

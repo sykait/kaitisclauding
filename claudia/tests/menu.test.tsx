@@ -1,5 +1,8 @@
 import { expect,mock,test } from 'claude-code/testing'
 
+/** Whether a pill is the selected one: it is drawn filled. */
+const isOn = (el: { children: unknown[] } | undefined) => JSON.stringify(el?.children ?? []).includes('backgroundColor')
+
 const PANE = {
 	plugin: 'claudia',
 	component: 'Pane',
@@ -38,6 +41,15 @@ test('the menu adds a provider, fetches its models, picks one and uses it, on ev
 	for (const surface of ['terminal','desktop'] as const) {
 		const ui = await $.ui.mount({ ...PANE,surface })
 		expect((await ui.find({ type: 'Text',text: /^ACCOUNTS$/ }))?.text).toBe('ACCOUNTS')
+		if (surface === 'terminal') {
+			const rows = await ui.findAll({ type: 'Text',in: 'logo' })
+			expect([...new Set(rows.map(r => r.text).filter(t => t.length > 30))]).toEqual([
+				'▄▀▀▀▄ █     ▄▀▀▀▄ █   █ █▀▀▀▄ ▀▀█▀▀ ▄▀▀▀▄',
+				'█     █     █▄▄▄█ █   █ █   █   █   █▄▄▄█',
+				'█   ▄ █     █   █ █   █ █   █   █   █   █',
+				' ▀▀▀  ▀▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀▀▀▀▀ ▀   ▀',
+			])
+		}
 
 		await ui.press({ key: 'tab-providers' })
 		if (surface === 'terminal') {
@@ -46,24 +58,25 @@ test('the menu adds a provider, fetches its models, picks one and uses it, on ev
 		}
 		expect(conf().providers[0]).toMatchObject({ id: 'openrouter',format: 'openai',key: 'sk-or-v1-secret',models: ['gpt-a','gpt-b'] })
 		expect(asked).toContain('https://openrouter.ai/api/v1/models Bearer sk-or-v1-secret')
-		expect((await ui.find({ type: 'Text',text: /2 models · \$3\.50/ }))?.text).toContain('openrouter.ai/api/v1')
+		expect((await ui.find({ type: 'Text',text: /^ +2 models $/ }))?.text).toBe('    2 models ')
+		expect((await ui.find({ type: 'Text',text: /^\$3\.50$/ }))?.text).toBe('$3.50')
 
 		await ui.press({ key: 'm-gpt-b' })
 		await ui.press({ key: 'use' })
 		expect([conf().active,conf().providers[0].model]).toEqual(['openrouter','gpt-b'])
-		expect((await ui.find({ type: 'Text',text: /PROVIDER: openrouter · gpt-b/ }))?.text).toBe('● PROVIDER: openrouter · gpt-b')
+		expect((await ui.find({ type: 'Text',text: /^● openrouter · gpt-b$/ }))?.text).toBe('● openrouter · gpt-b')
 
 		await ui.press({ key: 'use' })
 		expect(conf().active).toBe(null)
 
 		await ui.press({ key: 'tab-lazy' })
 		expect((await ui.find({ type: 'Text',text: /^LAZY MODE$/ }))?.text).toBe('LAZY MODE')
-		expect((await ui.find({ key: 'lv-full' }))?.text).toBe('[full]')
+		expect(isOn(await ui.find({ key: 'lv-full' }))).toBe(true)
 		await ui.press({ key: 'lv-ultra' })
-		expect((await ui.find({ key: 'lv-ultra' }))?.text).toBe('[ultra]')
-		expect((await ui.find({ key: 'lv-full' }))?.text).toBe(' full ')
+		expect(isOn(await ui.find({ key: 'lv-ultra' }))).toBe(true)
+		expect(isOn(await ui.find({ key: 'lv-full' }))).toBe(false)
 		await ui.press({ key: 'lv-off' })
-		expect((await ui.find({ key: 'lv-off' }))?.text).toBe('[off]')
+		expect(isOn(await ui.find({ key: 'lv-off' }))).toBe(true)
 		await ui.press({ key: 'lv-full' })
 		await ui.press({ key: 'sk-review' })
 		expect(ran).toContain('claudia:review')
@@ -125,7 +138,56 @@ test('tokens, provider fields and the band, from the panel',async ($,on) => {
 	expect(JSON.stringify(await band.findAll({ type: 'Button' }))).toContain('band-lite')
 	const p2 = await $.ui.mount({ ...PANE,surface: 'terminal' })
 	await p2.press({ key: 'tab-lazy' })
-	expect((await p2.find({ key: 'lv-lite' }))?.text).toBe('[lite]')
+	expect(isOn(await p2.find({ key: 'lv-lite' }))).toBe(true)
 	await p2.unmount()
 	await band.unmount()
+})
+
+test('every choice is picked directly, not only cycled',async ($,on) => {
+	mock.clock(on)
+	mock.store(on)
+	mock.env(on,{ CLAUDIA_HOME: '/home/me/.claudia' })
+	const files: Record<string,string> = {}
+	on('fs.exists',($,e) => ({ value: e.path in files }))
+	on('fs.read',($,e) => (e.path in files ? { value: files[e.path]! } : { deny: 'ENOENT' }))
+	on('fs.write',($,e) => {
+		files[e.path] = e.text
+		return { value: undefined }
+	})
+	on('session.id',() => ({ value: 'sid' }))
+	on('ui.toast',() => ({ value: undefined }))
+	on('ui.invalidate',() => ({ value: undefined }))
+	on('http.fetch',() => ({ value: { status: 404,ok: false,headers: {},text: '' } }))
+	const conf = () => JSON.parse(Object.entries(files).find(([k]) => k.replace(/\\/g,'/').endsWith('/.claudia/providers.json'))?.[1] ?? 'null')
+
+	for (const surface of ['terminal','desktop'] as const) {
+		const ui = await $.ui.mount({ ...PANE,surface })
+		await ui.press({ key: 'tab-accounts' })
+		await ui.press({ key: 'mode-wait' })
+		expect(isOn(await ui.find({ key: 'mode-wait' }))).toBe(true)
+		await ui.press({ key: 'th-90' })
+		expect(isOn(await ui.find({ key: 'th-90' }))).toBe(true)
+		expect(isOn(await ui.find({ key: 'th-95' }))).toBe(false)
+		await ui.press({ key: 'first-pro' })
+		expect(isOn(await ui.find({ key: 'first-pro' }))).toBe(true)
+		await ui.press({ key: 'mode-switch' })
+		await ui.press({ key: 'th-95' })
+		await ui.press({ key: 'first-ultra' })
+		await ui.unmount()
+	}
+
+	const ui = await $.ui.mount({ ...PANE,surface: 'terminal' })
+	await ui.press({ key: 'tab-providers' })
+	await ui.input({ key: 'add-0',text: 'https://a.example.com/v1 k1' })
+	await ui.input({ key: 'add-1',text: 'https://b.example.com/v1 k2' })
+	await ui.press({ key: 'pick-a' })
+	await ui.press({ key: 'fmt-gemini' })
+	await ui.press({ key: 'mimic-codex' })
+	await ui.press({ key: 'sysas-developer' })
+	const a = conf().providers.find((p: { id: string }) => p.id === 'a')
+	expect([a.format,a.auth,a.mimic,a.systemAs]).toEqual(['gemini','x-goog-api-key','codex','developer'])
+	expect(isOn(await ui.find({ key: 'fmt-gemini' }))).toBe(true)
+	await ui.press({ key: 'sysas-auto' })
+	expect(conf().providers.find((p: { id: string }) => p.id === 'a').systemAs).toBe('')
+	await ui.unmount()
 })

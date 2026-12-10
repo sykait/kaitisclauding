@@ -2,10 +2,10 @@ import type { EngineInterface,RenderChildren } from 'claude-code'
 
 import type { ClaudiaAccountView,ClaudiaPage,ClaudiaView } from '../types'
 import * as L from './logic'
-import { C } from './palette'
+import { C,FORMAT_TONE } from './palette'
 import { logoRows } from './pixel'
 import type { Level } from './prompt'
-import { fmtTokens } from './status'
+import { ago,cut,fmtChars,fmtTokens,level,meter } from './ui'
 
 export const MENU_ID = 'claudia'
 
@@ -15,8 +15,11 @@ type JsonField = 'headers' | 'body' | 'modelMap'
 export type MenuActions = {
 	page: (p: ClaudiaPage) => () => Promise<void>
 	cycleMode: () => Promise<void>
+	setMode: (m: L.Mode) => Promise<void>
 	swapOrder: () => Promise<void>
+	setFirst: (id: string) => Promise<void>
 	cycleThreshold: () => Promise<void>
+	setThreshold: (n: number) => Promise<void>
 	toggleReturn: () => Promise<void>
 	toggleOverdrive: () => Promise<void>
 	toggleFire: () => Promise<void>
@@ -26,12 +29,14 @@ export type MenuActions = {
 	reloadTokens: () => Promise<void>
 	addProvider: (text: string) => Promise<void>
 	nextProvider: () => Promise<void>
+	selectProvider: (id: string) => Promise<void>
 	useProvider: () => Promise<void>
 	cycleFormat: () => Promise<void>
 	cycleAuth: () => Promise<void>
 	cycleMimic: () => Promise<void>
-	toggleStream: () => Promise<void>
 	cycleSystemAs: () => Promise<void>
+	setChoice: (field: 'format' | 'auth' | 'mimic' | 'systemAs',value: string) => Promise<void>
+	toggleStream: () => Promise<void>
 	setUserAgent: (ua: string) => Promise<void>
 	setMaxTokens: (v: string) => Promise<void>
 	setKey: (key: string) => Promise<void>
@@ -63,27 +68,22 @@ export type MenuActions = {
 }
 
 const LOGO = logoRows('CLAUDIA')
+const LOGO_W = LOGO[0]!.length
 
-const MODE_TEXT: Record<string,string> = {
-	switch: 'SWITCH ACCOUNTS',
-	wait: 'WAIT ONLY',
-	off: 'OFF (watch)',
-}
-
-const STATE_TEXT: Record<string,string> = {
-	ready: 'READY',
-	full: 'FULL',
-	limited: 'LIMITED',
-	'bad-token': 'BAD TOKEN',
-	'no-token': 'NO TOKEN',
-	unknown: 'NO READING YET',
+const STATE: Record<string,{ text: string; tone: string }> = {
+	ready: { text: 'ready',tone: C.ok },
+	full: { text: 'full',tone: C.warn },
+	limited: { text: 'limited',tone: C.err },
+	'bad-token': { text: 'bad token',tone: C.err },
+	'no-token': { text: 'no token',tone: C.dim },
+	unknown: { text: 'waiting for a reply',tone: C.dim },
 }
 
 const LAZY_TEXT: Record<string,string> = {
-	off: 'normal Claude Code behavior',
-	lite: 'builds what was asked, names the smaller option in one line',
-	full: 'the smallest complete change (default)',
-	ultra: 'also questions the request and pushes back on what is not needed',
+	off: 'Normal Claude Code behavior.',
+	lite: 'Builds what was asked, names the smaller option in one line.',
+	full: 'The smallest complete change, checked, with skipped work and risks named.',
+	ultra: 'Also questions the request and pushes back on what the need does not justify.',
 }
 
 const TABS: [ClaudiaPage,string,string][] = [
@@ -94,64 +94,175 @@ const TABS: [ClaudiaPage,string,string][] = [
 	['general','g','General'],
 ]
 
+const THRESHOLDS = [80,85,90,95,98,100]
+
 type RenderEvent = Parameters<EngineInterface['ui']['resolve']>[0]
 
 export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,act: MenuActions) {
 	const tbl = $.ui.resolve(e)
 	const { Box,Text,Button,Input } = tbl
 	const props = (e as { props?: { bodyColumns?: number } }).props
-	const width = Math.max(40,Math.min(110,props?.bodyColumns ?? 72))
+	const width = Math.max(44,Math.min(120,props?.bodyColumns ?? 80))
+	const inner = width - 6
 	const now = Date.now()
 	const s = view.settings
 	const st = view.stats
-	const rule = (
-		<Text color={C.line} wrap="truncate-end">
-			{'─'.repeat(width - 2)}
-		</Text>
-	)
-	const paused = view.pausedUntil > now
-	const using = view.providers.find(p => p.id === view.activeProv)
 	const seq = view.addSeq
+	const using = view.providers.find(p => p.id === view.activeProv)
+	const paused = view.pausedUntil > now
+	const terminal = e.surface === 'terminal'
 
-	const headline = using
-		? { color: C.accent,text: `● PROVIDER: ${using.id}${using.model ? ` · ${using.model}` : ''}` }
-		: paused
-			? { color: C.warn,text: `⏸ WAITING → ${L.fmtClock(view.pausedUntil,now)} (${L.fmtDuration(view.pausedUntil - now)})` }
-			: s.mode === 'off'
-				? { color: C.dim,text: '○ WATCH MODE' }
-				: { color: C.text,text: `● ACTIVE: ${L.label(view.active ?? view.accounts.find(a => a.hasToken)?.id ?? L.BASE)}` }
+	// ---------- pieces ----------
 
-	const row = (key: string,hotkey: string,name: string,value: string,onPress: () => Promise<void>,valueColor: string = C.text) => (
-		<Box flexDirection="row">
-			<Button key={key} hotkey={hotkey} plain onPress={onPress}>
-				{name.padEnd(24,' ')}
-			</Button>
-			<Text color={valueColor} bold>
-				{' '}
-				{value}
-			</Text>
+	const card = (key: string,title: string,right: RenderChildren,children: RenderChildren[],accent = false) => (
+		<Box
+			key={`card-${key}`}
+			flexDirection="column"
+			borderStyle="round"
+			borderColor={accent ? C.accent : C.line}
+			hover={{ borderColor: C.accent }}
+			paddingX={1}
+			width={width - 2}
+		>
+			<Box flexDirection="row" justifyContent="space-between">
+				<Text color={accent ? C.accent : C.text} bold>
+					{title}
+				</Text>
+				{right}
+			</Box>
+			{children}
 		</Box>
 	)
-	const field = (key: string,label: string,value: string,placeholder: string,onSubmit: (v: string) => Promise<void>) => (
-		<Input key={`${key}-${seq}`} label={`${label.padEnd(16,' ')} `} value={value} placeholder={placeholder} onSubmit={v => void onSubmit(v)} />
-	)
-	const title = (t: string) => (
-		<Text color={C.dim} bold>
+
+	const dim = (t: string) => (
+		<Text color={C.dim} wrap="truncate-end">
 			{t}
 		</Text>
 	)
-	const note = (t: string,color: string = C.dim) => <Text color={color}>{`   ${t}`}</Text>
-	const onOff = (b: boolean) => (b ? 'ON' : 'OFF')
-	const onOffColor = (b: boolean) => (b ? C.accent : C.dim)
 
-	const barWidth = Math.max(8,Math.min(18,Math.floor((width - 40) / 2)))
+	const sw = (on: boolean,words: [string,string] = ['on','off']) => (
+		<Text color={on ? C.accent : C.dim} bold={on}>
+			{on ? `━━● ${words[0]}` : `○━━ ${words[1]}`}
+		</Text>
+	)
+
+	const pill = (key: string,label: string,on: boolean,onPress: () => Promise<void>,hotkey?: string,tone: string = C.accent) => (
+		<Button key={key} plain {...(hotkey ? { hotkey } : {})} onPress={onPress}>
+			<Text {...(on ? { backgroundColor: tone,color: C.inverse,bold: true } : { color: C.dim })}>{` ${label} `}</Text>
+		</Button>
+	)
+
+	const pills = (name: string,options: readonly { value: string; label?: string }[],cur: string,pick: (v: string) => Promise<void>) => (
+		<Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+			{options.map(o => pill(`${name}-${o.value || 'auto'}`,o.label ?? o.value,o.value === cur,() => pick(o.value)))}
+		</Box>
+	)
+
+	/** A setting: its label (the hotkey presses it) and its value, in two columns. */
+	const setting = (key: string,hotkey: string,label: string,value: RenderChildren,onPress: () => Promise<void>) => (
+		<Box key={`row-${key}`} flexDirection="row">
+			<Box width={24} flexShrink={0}>
+				<Button key={key} hotkey={hotkey} plain onPress={onPress}>
+					{label}
+				</Button>
+			</Box>
+			<Box flexGrow={1} flexShrink={1}>
+				{value}
+			</Box>
+		</Box>
+	)
+
+	const field = (key: string,label: string,value: string,placeholder: string,onSubmit: (v: string) => Promise<void>) => (
+		<Input key={`${key}-${seq}`} label={`${label.padEnd(15,' ')} `} value={value} placeholder={placeholder} onSubmit={v => void onSubmit(v)} />
+	)
+
+	const bar = (pct: number,w: number,mark: number,tone: string) => (
+		<Text>
+			{meter(pct,w,mark).map(x => (
+				<Text color={x.tone === 'fill' ? tone : x.tone === 'mark' ? C.warn : C.line}>{x.text}</Text>
+			))}
+		</Text>
+	)
+
+	const toneOf = (pct: number) => ({ ok: C.ok,warn: C.warn,err: C.err })[level(pct,s.threshold)]
+
+	// ---------- header ----------
+
+	const headline = using
+		? { tone: C.accent,text: `● ${using.id}${using.model ? ` · ${using.model}` : ''}` }
+		: paused
+			? { tone: C.warn,text: `⏸ waiting until ${L.fmtClock(view.pausedUntil,now)}` }
+			: s.mode === 'off'
+				? { tone: C.dim,text: '○ watching only' }
+				: { tone: C.ok,text: `● ${L.label(view.active ?? view.accounts.find(a => a.hasToken)?.id ?? L.BASE)}` }
+
+	const info = [
+		<Text>
+			<Text color={C.accent} bold>
+				Claudia
+			</Text>
+			<Text color={C.dim}> for Claude Code</Text>
+		</Text>,
+		<Text color={headline.tone} bold wrap="truncate-end">
+			{headline.text}
+		</Text>,
+		<Text color={C.dim} wrap="truncate-end">
+			lazy <Text color={s.lazy === 'off' ? C.dim : C.accent}>{s.lazy}</Text> · ${st.cost.toFixed(2)} · {fmtTokens(st.context)} ctx
+		</Text>,
+		<Text color={C.dim} wrap="truncate-end">
+			{st.turns} turns · {L.fmtDuration(st.busyMs)} of work
+		</Text>,
+	]
+
+	const logo = terminal ? (
+		'Client' in tbl ? (
+			<tbl.Client key="logo" module="./logo.tsx" props={{}} width={LOGO_W} height={LOGO.length} />
+		) : (
+			<Box flexDirection="column">
+				{LOGO.map(l => (
+					<Text color={C.accent}>{l}</Text>
+				))}
+			</Box>
+		)
+	) : (
+		<Text color={C.accent} bold size="title">
+			Claudia
+		</Text>
+	)
+
+	const header =
+		terminal && width >= LOGO_W + 34 ? (
+			<Box flexDirection="row" gap={3} paddingX={1}>
+				<Box flexShrink={0} width={LOGO_W}>
+					{logo}
+				</Box>
+				<Box flexDirection="column" flexGrow={1}>
+					{info}
+				</Box>
+			</Box>
+		) : (
+			<Box flexDirection="column" paddingX={1}>
+				{terminal ? <Box flexShrink={0}>{logo}</Box> : null}
+				{terminal ? info.slice(1) : info}
+			</Box>
+		)
+
+	const tabs = (
+		<Box flexDirection="row" flexWrap="wrap" columnGap={1} paddingX={1}>
+			{TABS.map(([key,hotkey,name]) => pill(`tab-${key}`,name,view.page === key,act.page(key),hotkey))}
+		</Box>
+	)
+
+	// ---------- accounts ----------
+
+	const meterW = Math.max(10,Math.min(28,inner - 46))
 
 	const accountRow = (a: ClaudiaAccountView) => {
-		const isActive = a.id === view.active || (view.active === null && a.id === L.BASE)
+		const isActive = !using && (a.id === view.active || (view.active === null && a.id === L.BASE))
 		const isLight = s.overdrive && a.id === view.light && !isActive
-		const stateColor = a.state === 'ready' ? C.ok : a.state === 'full' || a.state === 'limited' ? C.warn : a.state === 'bad-token' ? C.err : C.dim
+		const state = STATE[a.state] ?? { text: a.state,tone: C.dim }
 		return (
-			<Box flexDirection="column">
+			<Box key={`acc-${a.id}`} flexDirection="column">
 				<Box flexDirection="row">
 					<Text color={isActive ? C.accent : C.dim} bold>
 						{isActive ? '▶ ' : isLight ? '◆ ' : '  '}
@@ -159,195 +270,299 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 					<Text color={isActive ? C.text : C.dim} bold>
 						{a.label.padEnd(9)}
 					</Text>
-					<Text color={stateColor} bold>
-						{(STATE_TEXT[a.state] ?? a.state).padEnd(16)}
-					</Text>
+					<Text color={state.tone}>● {state.text.padEnd(20)}</Text>
 					<Text color={C.dim}>
-						{a.freeAt > now ? `frees ${L.fmtClock(a.freeAt,now)}` : a.updatedAt > 0 ? `updated ${L.fmtClock(a.updatedAt,now)}` : ''}
+						{a.freeAt > now ? `frees ${L.fmtClock(a.freeAt,now)}` : a.updatedAt > 0 ? `read ${ago(a.updatedAt,now,L.fmtClock)}` : ''}
 					</Text>
 				</Box>
-				{a.id === L.BASE && <Text color={C.dim}>{'     '}Claude Code's own login · add Ultra and Pro tokens below to switch accounts</Text>}
 				{a.hasToken &&
-					a.windows.map(w => {
-						const b = L.bar(w.util,barWidth)
-						const hot = w.util >= s.threshold
-						return (
-							<Box flexDirection="row">
-								<Text color={C.dim}>
-									{'     '}
-									{L.windowLabel(w.name).padEnd(4)}
-								</Text>
-								<Text color={hot ? C.err : C.accent}>{b.fill}</Text>
-								<Text color={C.line}>{b.rest}</Text>
-								<Text color={hot ? C.err : C.text}> {String(Math.round(w.util)).padStart(3)}%</Text>
-								<Text color={C.dim}>{w.resetAt > now ? `  resets ${L.fmtClock(w.resetAt,now)} (${L.fmtDuration(w.resetAt - now)})` : ''}</Text>
-							</Box>
-						)
-					})}
-				{a.id === L.BASE && a.windows.length === 0 && <Text color={C.dim}>{'     '}usage shows after the next reply</Text>}
+					a.windows.map(w => (
+						<Box key={`w-${a.id}-${w.name}`} flexDirection="row">
+							<Text color={C.dim}>{`    ${L.windowLabel(w.name).padEnd(4)}`}</Text>
+							{bar(w.util,meterW,s.threshold,toneOf(w.util))}
+							<Text color={toneOf(w.util)} bold>{` ${String(Math.round(w.util)).padStart(3)}%`}</Text>
+							<Text color={C.dim}>{w.resetAt > now ? `  ↻ ${L.fmtClock(w.resetAt,now)} · ${L.fmtDuration(w.resetAt - now)}` : ''}</Text>
+						</Box>
+					))}
+				{a.id === L.BASE && dim("    Claude Code's own login. Add Ultra and Pro tokens to switch between accounts.")}
 			</Box>
 		)
 	}
 
+	const tokens = view.accounts.filter(a => a.hasToken && a.id !== L.BASE).length
+
 	const accountsPage = (): RenderChildren[] => [
-		s.overdrive && (
-			<Box flexDirection="row">
-				<Text color={C.accent} bold>
-					▲▲ OVERDRIVE ▲▲
-				</Text>
-				<Text color={C.text}>
-					{'  '}heavy work {L.label(s.order[0])} · light work {L.label(s.order[s.order.length - 1])}
-				</Text>
-			</Box>
+		card(
+			'accounts',
+			s.overdrive ? 'ACCOUNTS  ▲▲ OVERDRIVE' : 'ACCOUNTS',
+			dim(using ? `not used while ${using.id} is on` : `${s.mode} · ${s.threshold}%`),
+			view.accounts.map(accountRow),
+			s.overdrive && !using,
 		),
-		title('ACCOUNTS'),
-		...view.accounts.map(accountRow),
-		using ? note(`The accounts are not used while a provider is on: ${using.id}`,C.warn) : null,
-		field('tok-ultra','Ultra token','','paste sk-ant-oat01-... from claude setup-token · empty removes',v => act.setToken('ultra',v)),
-		field('tok-pro','Pro token','','paste sk-ant-oat01-... · empty removes',v => act.setToken('pro',v)),
-		rule,
-		title('SETTINGS'),
-		row('mode','1','Mode',MODE_TEXT[s.mode] ?? s.mode,act.cycleMode,s.mode === 'off' ? C.dim : C.text),
-		row('order','2','Order',s.order.map(L.label).join(' → '),act.swapOrder),
-		row('threshold','3','Switch threshold',`${s.threshold}%`,act.cycleThreshold,C.accent),
-		row('return','4','Return to primary',onOff(s.returnToPrimary),act.toggleReturn),
-		row('overdrive','5','OVERDRIVE',onOff(s.overdrive),act.toggleOverdrive,onOffColor(s.overdrive)),
-		row('fire','6','Fire effect',onOff(s.fire),act.toggleFire),
-		row('auto','7','Auto continue',onOff(s.autoContinue),act.toggleAutoContinue),
-		field('cont','Continue text',s.continueText,'sent when a limit resets',act.setContinueText),
-		row('tokens','8','Reload tokens',`${view.accounts.filter(a => a.hasToken && a.id !== L.BASE).length} tokens in ${view.dir}`,act.reloadTokens,C.dim),
+		card('tokens','TOKENS',dim(`${tokens} of 2 · ${view.dir}`),[
+			field('tok-ultra','Ultra token','','paste sk-ant-oat01-… from claude setup-token · empty removes',v => act.setToken('ultra',v)),
+			field('tok-pro','Pro token','','paste sk-ant-oat01-… · empty removes',v => act.setToken('pro',v)),
+			setting('tokens','8','Read the files again',dim(`${tokens} found`),act.reloadTokens),
+		]),
+		card('settings','SWITCHING',dim('1–7'),[
+			setting(
+				'mode',
+				'1',
+				'Mode',
+				pills('mode',[{ value: 'switch' },{ value: 'wait' },{ value: 'off',label: 'watch only' }],s.mode,v => act.setMode(v as L.Mode)),
+				act.cycleMode,
+			),
+			setting(
+				'order',
+				'2',
+				'Primary account',
+				pills('first',L.KNOWN_ACCOUNTS.map(id => ({ value: id,label: L.label(id) })),s.order[0] ?? '',act.setFirst),
+				act.swapOrder,
+			),
+			setting(
+				'threshold',
+				'3',
+				'Switch at',
+				pills('th',THRESHOLDS.map(n => ({ value: String(n),label: `${n}%` })),String(s.threshold),v => act.setThreshold(Number(v))),
+				act.cycleThreshold,
+			),
+			setting('return','4','Return to primary',sw(s.returnToPrimary),act.toggleReturn),
+			setting('overdrive','5','Overdrive',sw(s.overdrive),act.toggleOverdrive),
+			setting('fire','6','Fire effect',sw(s.fire),act.toggleFire),
+			setting('auto','7','Continue on reset',sw(s.autoContinue),act.toggleAutoContinue),
+			field('cont','Continue text',s.continueText,'what is sent when a limit resets',act.setContinueText),
+		]),
 	]
+
+	// ---------- providers ----------
 
 	const sel = view.providers.find(p => p.id === view.sel)
 	const modelValue = (slot: 'model' | 'smallModel',cur: string) => (view.slot === slot && view.filter !== '' ? view.filter : cur)
+	const badge = (fmt: string) => <Text color={FORMAT_TONE[fmt] ?? C.text}>{`[${fmt}]`.padEnd(12)}</Text>
+
+	const provRow = (p: ClaudiaView['providers'][number]) => (
+		<Box key={`prow-${p.id}`} flexDirection="row">
+			<Button key={`pick-${p.id}`} plain onPress={() => act.selectProvider(p.id)}>
+				<Text color={p.id === view.activeProv ? C.accent : p.id === view.sel ? C.text : C.dim} bold={p.id === view.sel}>
+					{`${p.id === view.activeProv ? '●' : p.id === view.sel ? '›' : ' '} ${cut(p.id,13).padEnd(14)}`}
+				</Text>
+			</Button>
+			{badge(p.format)}
+			<Box flexGrow={1} flexShrink={1}>
+				{dim(`${p.url}`)}
+			</Box>
+			<Text color={C.dim}>{` ${String(p.models).padStart(4)} models `}</Text>
+			<Text color={p.balance.startsWith('$') || /\d/.test(p.balance) ? C.ok : C.dim}>{cut(p.balance || '—',14)}</Text>
+		</Box>
+	)
 
 	const providersPage = (): RenderChildren[] => [
-		title('PROVIDERS'),
-		...(view.providers.length === 0
-			? [note('None yet. Paste a key, or "url key", below.')]
-			: view.providers.map(p => (
-					<Box flexDirection="row">
-						<Text color={p.id === view.activeProv ? C.accent : C.dim} bold>
-							{p.id === view.activeProv ? '● ' : p.id === view.sel ? '› ' : '  '}
-						</Text>
-						<Text color={p.id === view.sel ? C.text : C.dim} bold>
-							{p.id.padEnd(12)}
-						</Text>
-						<Text color={C.dim} wrap="truncate-end">
-							{p.format} · {p.url} · {p.models} models{p.balance ? ` · ${p.balance}` : ''}
-							{p.hasKey ? '' : ' · no key'}
-						</Text>
-					</Box>
-				))),
-		<Input key={`add-${seq}`} label="Add              " placeholder='key, or "url key" (Enter)' submitLabel="add" onSubmit={v => void act.addProvider(v)} />,
-		rule,
-		sel ? title(`SELECTED: ${sel.id}`) : title('SELECTED: none'),
-		row('next','n','Next provider',sel ? sel.id : 'pick one',act.nextProvider,C.dim),
+		card(
+			'providers',
+			'PROVIDERS',
+			dim(using ? `using ${using.id}` : 'using the Claude accounts'),
+			[
+				...(view.providers.length === 0 ? [dim('None yet. Paste an API key, or "url key", below.')] : view.providers.map(provRow)),
+				<Input key={`add-${seq}`} label="+ Add          " placeholder='API key, or "url key" (Enter)' submitLabel="add" onSubmit={v => void act.addProvider(v)} />,
+				setting('next','n','Next provider',dim(sel ? `editing ${sel.id}` : 'pick one to edit'),act.nextProvider),
+			],
+		),
 		...(sel
 			? [
-					row('use','u','Use / stop using',sel.id === view.activeProv ? 'IN USE' : 'not in use',act.useProvider,sel.id === view.activeProv ? C.accent : C.dim),
-					row('format','t','Format',sel.format,act.cycleFormat),
-					row('auth','k','Key header',sel.auth,act.cycleAuth),
-					row('mimic','r','Mimic client',sel.mimic,act.cycleMimic),
-					row('stream','w','Stream from provider',onOff(sel.stream),act.toggleStream),
-					row('sysas','j','System prompt as',sel.systemAs || 'auto (responses format)',act.cycleSystemAs),
-					row('models','f','Fetch models',`${sel.models} models`,act.fetchModels),
-					row('balance','b','Refresh balance',sel.balance || '?',act.refreshBalance),
-					row('remove','x','Remove',sel.hasKey ? 'has a key' : 'no key',act.removeProvider,C.dim),
-					<Input
-						key={`model-${sel.id}-${seq}`}
-						label="Main model       "
-						value={modelValue('model',sel.model)}
-						placeholder={sel.format === 'anthropic' ? 'empty: whatever Claude Code asks for' : 'type to filter, Enter'}
-						onInput={v => void act.focusSlot('model').then(() => act.filterModels(v))}
-						onSubmit={v => void act.focusSlot('model').then(() => act.setModel(v))}
-					/>,
-					<Input
-						key={`small-${sel.id}-${seq}`}
-						label="Small model      "
-						value={modelValue('smallModel',sel.smallModel)}
-						placeholder="for haiku requests, empty: main model"
-						onInput={v => void act.focusSlot('smallModel').then(() => act.filterModels(v))}
-						onSubmit={v => void act.focusSlot('smallModel').then(() => act.setModel(v))}
-					/>,
-					...view.matches.map(m => (
-						<Button key={`m-${m}`} plain onPress={() => act.setModel(m)}>
-							{`   ${view.slot === 'model' ? '▸' : '▹'} ${m}`}
-						</Button>
-					)),
-					field(`max-${sel.id}`,'Max tokens',sel.maxTokens ? String(sel.maxTokens) : '','empty: as Claude Code asks',act.setMaxTokens),
-					field(`ua-${sel.id}`,'User-Agent',sel.userAgent,'empty: from the mimic',act.setUserAgent),
-					field(`key-${sel.id}`,'New key','','paste, Enter',act.setKey),
-					field(`url-${sel.id}`,'URL',sel.baseUrl,'base address',v => act.setProvText('url',v)),
-					field(`end-${sel.id}`,'Endpoint',sel.endpoint,'full request URL, {model} replaced; empty: from URL',v => act.setProvText('endpoint',v)),
-					field(`murl-${sel.id}`,'Models URL',sel.modelsUrl,'empty: from URL',v => act.setProvText('modelsUrl',v)),
-					field(`burl-${sel.id}`,'Balance URL',sel.balanceUrl,'empty: known hosts and relays',v => act.setProvText('balanceUrl',v)),
-					field(`bpath-${sel.id}`,'Balance path',sel.balancePath,'dot path in its JSON, e.g. data.balance',v => act.setProvText('balancePath',v)),
-					field(`hdr-${sel.id}`,'Headers JSON',sel.headers,'{"x-name": "value", "drop-me": null}',v => act.setProvJson('headers',v)),
-					field(`body-${sel.id}`,'Body JSON',sel.body,'{"reasoning_effort": "high", "drop_me": null}',v => act.setProvJson('body',v)),
-					field(`map-${sel.id}`,'Model map JSON',sel.modelMap,'{"sonnet": "gpt-5-mini"}',v => act.setProvJson('modelMap',v)),
+					card(
+						'sel',
+						sel.id.toUpperCase(),
+						<Text color={sel.id === view.activeProv ? C.accent : C.dim} bold>
+							{sel.id === view.activeProv ? '● IN USE' : '○ not in use'}
+						</Text>,
+						[
+							setting('use','u','Send requests here',sw(sel.id === view.activeProv,['in use','off']),act.useProvider),
+							setting('format','t','Format',pills('fmt',[{ value: 'anthropic' },{ value: 'openai' },{ value: 'responses' },{ value: 'gemini' }],sel.format,v => act.setChoice('format',v)),act.cycleFormat),
+							setting(
+								'auth',
+								'k',
+								'Key header',
+								pills('auth',[{ value: 'bearer' },{ value: 'x-api-key' },{ value: 'api-key' },{ value: 'x-goog-api-key' },{ value: 'none' }],sel.auth,v => act.setChoice('auth',v)),
+								act.cycleAuth,
+							),
+							setting(
+								'mimic',
+								'r',
+								'Look like',
+								pills('mimic',[{ value: 'none',label: 'itself' },{ value: 'claude-code',label: 'Claude Code' },{ value: 'codex',label: 'Codex CLI' },{ value: 'openai-js',label: 'OpenAI SDK' }],sel.mimic,v => act.setChoice('mimic',v)),
+								act.cycleMimic,
+							),
+							setting('stream','w','Stream from provider',sw(sel.stream),act.toggleStream),
+							setting(
+								'sysas',
+								'j',
+								'System prompt as',
+								pills('sysas',[{ value: '',label: 'auto' },{ value: 'instructions' },{ value: 'developer',label: 'developer msg' }],sel.systemAs,v => act.setChoice('systemAs',v)),
+								act.cycleSystemAs,
+							),
+							setting('models','f','Fetch models',dim(`${sel.models} listed`),act.fetchModels),
+							setting('balance','b','Refresh balance',<Text color={/\d/.test(sel.balance) ? C.ok : C.dim}>{sel.balance || '?'}</Text>,act.refreshBalance),
+						],
+						sel.id === view.activeProv,
+					),
+					card('models','MODELS',dim(sel.format === 'anthropic' ? 'empty main model: what Claude Code asks for' : 'type to filter, Enter or pick'),[
+						<Input
+							key={`model-${sel.id}-${seq}`}
+							label="Main model      "
+							value={modelValue('model',sel.model)}
+							placeholder={sel.format === 'anthropic' ? 'what Claude Code asks for' : 'type to filter'}
+							onInput={v => void act.focusSlot('model').then(() => act.filterModels(v))}
+							onSubmit={v => void act.focusSlot('model').then(() => act.setModel(v))}
+						/>,
+						<Input
+							key={`small-${sel.id}-${seq}`}
+							label="Small model     "
+							value={modelValue('smallModel',sel.smallModel)}
+							placeholder="for quick haiku requests, empty: main model"
+							onInput={v => void act.focusSlot('smallModel').then(() => act.filterModels(v))}
+							onSubmit={v => void act.focusSlot('smallModel').then(() => act.setModel(v))}
+						/>,
+						...view.matches.map(m => (
+							<Button key={`m-${m}`} plain onPress={() => act.setModel(m)}>
+								<Text color={m === sel.model || m === sel.smallModel ? C.accent : C.text}>{`  ${view.slot === 'model' ? '▸' : '▹'} ${m}`}</Text>
+							</Button>
+						)),
+						field(`max-${sel.id}`,'Max tokens',sel.maxTokens ? String(sel.maxTokens) : '','empty: what Claude Code asks for',act.setMaxTokens),
+					]),
+					card('conn','CONNECTION',dim(sel.hasKey ? 'key set' : 'no key'),[
+						field(`key-${sel.id}`,'New key','','paste, Enter',act.setKey),
+						field(`url-${sel.id}`,'URL',sel.baseUrl,'base address',v => act.setProvText('url',v)),
+						field(`ua-${sel.id}`,'User-Agent',sel.userAgent,'empty: from "look like"',act.setUserAgent),
+						field(`end-${sel.id}`,'Endpoint',sel.endpoint,'full URL, {model} replaced · empty: from URL',v => act.setProvText('endpoint',v)),
+						field(`murl-${sel.id}`,'Models URL',sel.modelsUrl,'empty: from URL',v => act.setProvText('modelsUrl',v)),
+					]),
+					card('adv','ADVANCED',dim('null removes a header or field'),[
+						field(`hdr-${sel.id}`,'Headers JSON',sel.headers,'{"x-name": "value", "drop-me": null}',v => act.setProvJson('headers',v)),
+						field(`body-${sel.id}`,'Body JSON',sel.body,'{"reasoning_effort": "high"}',v => act.setProvJson('body',v)),
+						field(`map-${sel.id}`,'Model map JSON',sel.modelMap,'{"sonnet": "gpt-5-mini"}',v => act.setProvJson('modelMap',v)),
+						field(`burl-${sel.id}`,'Balance URL',sel.balanceUrl,'empty: known hosts and relays',v => act.setProvText('balanceUrl',v)),
+						field(`bpath-${sel.id}`,'Balance path',sel.balancePath,'dot path, e.g. data.balance',v => act.setProvText('balancePath',v)),
+						setting('remove','x','Remove provider',dim(sel.id),act.removeProvider),
+						setting('file','e','Open providers.json',dim('every option, read on each request'),act.openProviders),
+					]),
 				]
-			: []),
-		row('file','e','Open providers.json','every option, read on each request',act.openProviders,C.dim),
+			: [
+					card('nosel','NOTHING SELECTED',dim(''),[dim('Pick a provider above, or press n.'),setting('file','e','Open providers.json',dim('every option'),act.openProviders)]),
+				]),
 	]
+
+	// ---------- system prompt ----------
+
+	const sent = view.sections.filter(x => !x.off)
+	const biggest = Math.max(1,...view.sections.map(x => x.chars))
+	const sizeW = Math.max(6,Math.min(16,inner - 52))
 
 	const promptPage = (): RenderChildren[] => [
-		title('SYSTEM PROMPT'),
-		row('pedit','d','Edited prompt',onOff(s.promptEdit),act.togglePromptEdit,onOffColor(s.promptEdit)),
-		row('popen','o','Open the file',`${view.dir}/system-prompt.md`,act.openPrompt,C.dim),
-		row('pexport','y','Export again','the old one becomes .bak',act.exportPrompt,C.dim),
-		note(`Status : ${view.promptInfo || '?'}`,C.text),
-		note('A save takes effect on the next request, no restart.'),
-		rule,
-		title('SECTIONS · press one to stop or start sending it'),
-		...(view.sections.length === 0
-			? [note('The list fills after the first request of this session.')]
-			: view.sections.map(x => (
-					<Button key={`sec-${x.id}`} plain onPress={() => act.toggleSection(x.id)}>
-						{`   ${x.off ? '○' : '●'} ${x.id.padEnd(24)} ${x.scope.padEnd(8)} ${String(x.chars).padStart(6)} chars${x.off ? '  not sent' : ''}`}
-					</Button>
-				))),
-		row('restore','c','Send every section',`${s.promptOff.length} turned off`,act.restoreSections,C.dim),
+		card('prompt','SYSTEM PROMPT',dim(`${view.dir}/system-prompt.md`),[
+			setting('pedit','d','Send the edited file',sw(s.promptEdit),act.togglePromptEdit),
+			setting('popen','o','Open the file',dim('in your editor'),act.openPrompt),
+			setting('pexport','y','Export again',dim('the old file becomes .bak'),act.exportPrompt),
+			<Box flexDirection="row">
+				<Box width={24} flexShrink={0}>
+					{dim('   File')}
+				</Box>
+				<Text color={view.promptInfo === 'no changes' || view.promptInfo === 'no file' ? C.dim : C.accent}>{view.promptInfo || '?'}</Text>
+			</Box>,
+			dim('A save applies to the next request. Sections you leave alone stay live.'),
+		],s.promptEdit),
+		card(
+			'sections',
+			'SECTIONS',
+			dim(view.sections.length ? `${sent.length} sent · ${fmtChars(sent.reduce((n,x) => n + x.chars,0))} chars` : ''),
+			[
+				...(view.sections.length === 0
+					? [dim('The list fills after the first request of this session.')]
+					: view.sections.map(x => (
+							<Button key={`sec-${x.id}`} plain onPress={() => act.toggleSection(x.id)}>
+								<Text>
+									<Text color={x.off ? C.dim : C.accent}>{x.off ? '○ ' : '● '}</Text>
+									<Text color={x.off ? C.dim : C.text} strikethrough={x.off}>
+										{cut(x.id,26).padEnd(27)}
+									</Text>
+									<Text color={C.dim}>{x.scope.padEnd(8)}</Text>
+									{bar((x.chars / biggest) * 100,sizeW,-1,x.off ? C.line : C.teal)}
+									<Text color={C.dim}>{` ${fmtChars(x.chars).padStart(6)}`}</Text>
+									{x.off ? <Text color={C.warn}> not sent</Text> : null}
+								</Text>
+							</Button>
+						))),
+				setting('restore','c','Send every section',dim(`${s.promptOff.length} turned off`),act.restoreSections),
+			],
+		),
 	]
 
-	const levelButton = (level: Level,hotkey: string) => (
-		<Button key={`lv-${level}`} hotkey={hotkey} plain onPress={() => act.setLazy(level)}>
-			{s.lazy === level ? `[${level}]` : ` ${level} `}
-		</Button>
+	// ---------- lazy mode ----------
+
+	const tile = (value: string,label: string,tone: string = C.text) => (
+		<Box flexDirection="column" flexGrow={1} borderStyle="round" borderColor={C.line} paddingX={1}>
+			<Text color={tone} bold>
+				{value}
+			</Text>
+			{dim(label)}
+		</Box>
 	)
 
 	const lazyPage = (): RenderChildren[] => [
-		title('LAZY MODE'),
-		<Box flexDirection="row" gap={1}>
-			{levelButton('off','1')}
-			{levelButton('lite','2')}
-			{levelButton('full','3')}
-			{levelButton('ultra','4')}
-		</Box>,
-		note(LAZY_TEXT[s.lazy] ?? ''),
-		row('lmap','m','Codebase map',onOff(s.lazyMap),act.toggleLazyMap,onOffColor(s.lazyMap)),
-		row('lsub','v','Rules for subagents',onOff(s.lazySubagents),act.toggleLazySubagents,onOffColor(s.lazySubagents)),
-		note('Saying "normal mode" alone also turns it off.'),
-		rule,
-		title('SKILLS · start one in this conversation'),
-		row('sk-review','r','Review','the current change: bugs, safety, load, tests, lean',() => act.runSkill('review'),C.dim),
-		row('sk-audit','t','Audit','the whole repo, ranked',() => act.runSkill('audit'),C.dim),
-		row('sk-debt','d','Debt','every shortcut: comment as a ledger',() => act.runSkill('debt'),C.dim),
-		row('sk-help','h','Help','levels, skills and commands',() => act.runSkill('help'),C.dim),
-		rule,
-		title('THIS SESSION'),
-		note(`cost $${st.cost.toFixed(2)} · context ${fmtTokens(st.context)} (${Math.round(st.contextPct)}%) · ${st.turns} turns · agent time ${L.fmtDuration(st.busyMs)}`,C.text),
-		row('copy','c','Copy stats','as Markdown',() => act.copyStats(e.surface),C.dim),
+		card(
+			'lazy',
+			'LAZY MODE',
+			dim('1–4'),
+			[
+				<Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+					{pill('lv-off','off',s.lazy === 'off',() => act.setLazy('off'),'1',C.dim)}
+					{pill('lv-lite','lite',s.lazy === 'lite',() => act.setLazy('lite'),'2')}
+					{pill('lv-full','full',s.lazy === 'full',() => act.setLazy('full'),'3')}
+					{pill('lv-ultra','ultra',s.lazy === 'ultra',() => act.setLazy('ultra'),'4',C.warn)}
+				</Box>,
+				<Text color={s.lazy === 'off' ? C.dim : C.text} italic>
+					{`  ${LAZY_TEXT[s.lazy] ?? ''}`}
+				</Text>,
+				setting('lmap','m','Codebase map',sw(s.lazyMap),act.toggleLazyMap),
+				setting('lsub','v','Rules for subagents',sw(s.lazySubagents),act.toggleLazySubagents),
+				dim('Saying "normal mode" alone also turns it off.'),
+			],
+			s.lazy !== 'off',
+		),
+		card('skills','SKILLS',dim('start one in this conversation'),[
+			setting('sk-review','r','Review',dim('the current change: bugs, safety, load, tests, lean'),() => act.runSkill('review')),
+			setting('sk-audit','t','Audit',dim('the whole repo, ranked'),() => act.runSkill('audit')),
+			setting('sk-debt','d','Debt',dim('every shortcut: comment as a ledger'),() => act.runSkill('debt')),
+			setting('sk-help','h','Help',dim('levels, skills and commands'),() => act.runSkill('help')),
+		]),
+		card('session','THIS SESSION',dim(''),[
+			<Box flexDirection="row" columnGap={1}>
+				{tile(`$${st.cost.toFixed(2)}`,'cost',C.ok)}
+				{tile(fmtTokens(st.context),`context · ${Math.round(st.contextPct)}%`,toneOf(st.contextPct))}
+				{tile(String(st.turns),'turns')}
+				{tile(L.fmtDuration(st.busyMs),'agent time')}
+			</Box>,
+			<Box flexDirection="row">
+				<Text color={C.dim}>{'  context '}</Text>
+				{bar(st.contextPct,Math.max(10,inner - 16),-1,toneOf(st.contextPct))}
+			</Box>,
+			setting('copy','c','Copy as Markdown',dim('for a note or a PR'),() => act.copyStats(e.surface)),
+		]),
 	]
 
+	// ---------- general ----------
+
 	const generalPage = (): RenderChildren[] => [
-		title('GENERAL'),
-		row('gband','b','Band above the prompt',onOff(s.band),act.toggleBand,onOffColor(s.band)),
-		row('gstatus','t','Status line row',onOff(s.statusLine),act.toggleStatusLine,onOffColor(s.statusLine)),
-		row('gtoast','o','Toasts',onOff(s.toasts),act.toggleToasts,onOffColor(s.toasts)),
-		row('gfolder','f','Open the data folder',view.dir,act.openFolder,C.dim),
-		note('Colors follow your Claude Code theme (/theme).'),
-		note('Commands : /claudia status · provider <id>|off · model <id> · mode <level> · prompt [on|off] · overdrive'),
+		card('general','GENERAL',dim(''),[
+			setting('gband','b','Band above the prompt',sw(s.band,['shown','hidden']),act.toggleBand),
+			setting('gstatus','t','Status line row',sw(s.statusLine,['shown','hidden']),act.toggleStatusLine),
+			setting('gtoast','o','Toasts',sw(s.toasts),act.toggleToasts),
+			setting('gfolder','f','Data folder',dim(view.dir),act.openFolder),
+		]),
+		card('about','ABOUT',dim(''),[
+			dim('Colors come from your Claude Code theme: change it with /theme and Claudia follows.'),
+			dim('/claudia status · provider <id>|off · model <id> · mode <level> · prompt [on|off] · overdrive'),
+			dim('Skills: /claudia:review · /claudia:audit · /claudia:debt · /claudia:help'),
+		]),
 	]
 
 	const page =
@@ -361,50 +576,24 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 						? generalPage()
 						: accountsPage()
 
+	const fresh = now - view.lastEventAt < 15_000
+
 	return (
-		<Box flexDirection="column" paddingX={1}>
-			{e.surface === 'terminal' ? (
-				<Box flexDirection="column" flexShrink={0}>
-					{LOGO.map(l => (
-						<Text color={C.accent} wrap="truncate-end">
-							{l}
-						</Text>
-					))}
-				</Box>
-			) : (
-				<Text color={C.accent} bold>
-					CLAUDIA
-				</Text>
-			)}
-			<Box flexDirection="row" gap={2}>
-				<Text color={headline.color} bold>
-					{headline.text}
-				</Text>
-				<Text color={C.dim} wrap="truncate-end">
-					lazy {s.lazy} · ${st.cost.toFixed(2)} · {fmtTokens(st.context)} ctx
-				</Text>
-			</Box>
+		<Box flexDirection="column">
+			{header}
 			{'Client' in tbl && s.overdrive && !using && <tbl.Client key="embers" module="./fire.tsx" props={{ mode: 'strip' }} width={width - 2} height={1} />}
-			<Box flexDirection="row" gap={1}>
-				{TABS.map(([key,hotkey,name]) => (
-					<Button key={`tab-${key}`} hotkey={hotkey} plain onPress={act.page(key)}>
-						{view.page === key ? `[${name}]` : ` ${name} `}
-					</Button>
-				))}
-			</Box>
-			{rule}
+			{tabs}
 			<Box flexDirection="column" overflowY="scroll">
 				{page}
 			</Box>
-			{rule}
-			<Box flexDirection="row">
-				<Text color={C.dim}>LAST EVENT </Text>
-				<Text color={C.text} wrap="truncate-end">
-					{view.lastEventAt > 0 ? `${L.fmtClock(view.lastEventAt,now)} ` : ''}
-					{view.lastEvent}
+			<Box flexDirection="row" paddingX={1} justifyContent="space-between">
+				<Text wrap="truncate-end">
+					<Text color={fresh ? C.accent : C.dim}>{fresh ? '● ' : '○ '}</Text>
+					<Text color={fresh ? C.text : C.dim}>{view.lastEvent}</Text>
 				</Text>
+				<Text color={C.dim}>{view.lastEventAt > 0 ? ago(view.lastEventAt,now,L.fmtClock) : ''}</Text>
 			</Box>
-			<Text color={C.dim}>a/p/s/l/g pages · letters and digits act · scroll for more · Esc closes</Text>
+			<Text color={C.dim}>{'  a p s l g  pages  ·  letters and digits act  ·  scroll for more  ·  esc closes'}</Text>
 		</Box>
 	)
 }

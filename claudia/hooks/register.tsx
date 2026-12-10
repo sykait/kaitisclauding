@@ -927,6 +927,9 @@ function makeActions($: EngineInterface): MenuActions {
 	return {
 		page,
 		cycleMode: () => changeSettings($,s => void (s.mode = s.mode === 'switch' ? 'wait' : s.mode === 'wait' ? 'off' : 'switch'),'Mode changed.'),
+		setMode: (m: L.Mode) => changeSettings($,s => void (s.mode = m),`Mode: ${m === 'off' ? 'watch only' : m}.`),
+		setFirst: (id: string) => changeSettings($,s => void (s.order = [id,...s.order.filter(x => x !== id)]),`${L.label(id)} is the primary account.`),
+		setThreshold: (n: number) => changeSettings($,s => void (s.threshold = n),`Switching at ${n}%.`),
 		swapOrder: () => changeSettings($,s => void s.order.reverse(),'Account order changed.'),
 		cycleThreshold: () =>
 			changeSettings(
@@ -950,7 +953,21 @@ function makeActions($: EngineInterface): MenuActions {
 			rt.filter = ''
 			await publish($)
 		},
+		selectProvider: async (id: string) => {
+			rt.sel = id
+			rt.filter = ''
+			await publish($)
+		},
 		useProvider: () => useProvider($,rt.sel !== null && rt.conf.active !== rt.sel ? rt.sel : null),
+		setChoice: (field: 'format' | 'auth' | 'mimic' | 'systemAs',value: string) =>
+			editSel(
+				$,
+				p => {
+					;(p as Record<string,unknown>)[field] = value
+					if (field === 'format') p.auth = P.defaultAuth(p.format)
+				},
+				`${field} : ${value || 'auto'}.`,
+			),
 		cycleFormat: () => editSel($,p => void ((p.format = cycle(P.FORMATS,p.format)),(p.auth = P.defaultAuth(p.format))),'Format changed.'),
 		cycleAuth: () => editSel($,p => void (p.auth = cycle(P.AUTHS,p.auth)),'Key header changed.'),
 		cycleMimic: () => editSel($,p => void (p.mimic = cycle(P.MIMICS,p.mimic)),'Mimicked client changed.'),
