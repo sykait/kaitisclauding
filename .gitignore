@@ -1,5 +1,8 @@
-# Hesap kodları ve kişisel veriler ASLA repoya girmez
+# Keys, tokens and personal data never go in the repo
 .kaitis/
+.claudia/
+providers.json
+system-prompt.md
 ultra.txt
 pro.txt
 *.token
@@ -8,10 +11,10 @@ pro.txt
 .env.*
 .credentials.json
 
-# Claude Code'un ürettiği tip dosyaları (her makinede yeniden oluşur)
-kait/.claude-plugin/types/
+# Type files Claude Code writes (made again on every machine)
+claudia/.claude-plugin/types/
 
-# Genel
+# General
 node_modules/
 *.log
 .DS_Store

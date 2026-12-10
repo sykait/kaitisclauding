@@ -1,6 +1,0 @@
-{
-  "name": "kait",
-  "version": "0.1.0",
-  "description": "İki Claude hesabını (Ultra + Pro) otomatik değiştirir, kullanımı izler, Overdrive ile ikisini aynı anda çalıştırır.",
-  "types": "./types/index.d.ts"
-}

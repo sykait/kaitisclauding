@@ -1,5 +1,6 @@
 {
-  "name": "kaitis",
-  "owner": { "name": "kait" },
-  "plugins": [{ "name": "kait", "source": "./kait", "description": "Ultra + Pro otomatik hesap geçişi, Overdrive ve siyah-kırmızı tema." }]
+  "name": "claudia",
+  "description": "Claudia: Claude accounts, any model provider, a live system prompt and lazy mode for Claude Code.",
+  "owner": { "name": "Nems1337" },
+  "plugins": [{ "name": "claudia", "source": "./claudia", "description": "Claude accounts, any model provider, a live system prompt and lazy mode." }]
 }

@@ -1,0 +1,142 @@
+# Claudia
+
+A Claude Code plugin that adds:
+
+- **Claude account switching**: two subscriptions (Ultra + Pro) in one session, switched automatically at a usage threshold, with Overdrive running both at once.
+- **Any model provider**: an Anthropic API key, or any other API, relay or local server, in the four wire formats AI SDKs speak (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses / Codex, Google Gemini). Models are fetched for you, the balance is shown where the provider reports one, and requests can be made to look like another client (Codex CLI, Claude Code, the OpenAI SDK) with your own User-Agent and headers.
+- **A live system prompt editor**: Claude Code's actual system prompt in a file you edit. A save applies to the next request, no restart.
+- **Lazy mode**: rules that push the model to the smallest complete change, given to every subagent too, with review, audit and debt skills.
+
+The menu and status line use your Claude Code theme's own colors, so Claudia matches whatever theme you use.
+
+## Install
+
+From a clone of this branch:
+
+```
+git clone -b claudia https://github.com/sykait/kaitisclauding
+claude plugin marketplace add ./kaitisclauding
+claude plugin install claudia@claudia
+```
+
+Installed from a local folder, edits load with `/reload-plugins`.
+
+## Commands
+
+- `/claudia`: the menu. `a` Accounts, `p` Providers, `s` System prompt & mode. Letters and digits change settings, Esc closes.
+- `/claudia status`: everything as text.
+- `/claudia provider <id>`: send every model request to that provider. `/claudia provider off`: back to the Claude accounts.
+- `/claudia model <id>`: the active provider's main model.
+- `/claudia mode off|lite|full|ultra`: lazy mode level.
+- `/claudia prompt`: open the system prompt file. `/claudia prompt on|off`: send the edited prompt or Claude Code's own.
+- `/claudia overdrive`: Overdrive on/off.
+
+## Providers
+
+Open `/claudia`, press `p`, paste into **Add** and press Enter:
+
+| You paste | You get |
+|---|---|
+| `sk-ant-api03-...` | Anthropic API (`x-api-key`) |
+| `sk-ant-oat01-...` | a Claude subscription token as a provider |
+| `sk-or-...` | OpenRouter |
+| `AIza...` | Google Gemini |
+| `xai-...`, `gsk_...`, `sk-proj-...` | xAI, Groq, OpenAI |
+| `https://host/path key` | anything else; the format is guessed from the address |
+| `http://localhost:11434/v1` | a local server with no key (Ollama, LM Studio, vLLM) |
+
+Claudia then fetches the model list. Pick the **Main model** (type to filter, Enter or click one), optionally a **Small model** for Claude Code's quick haiku requests, then press `u` to use the provider. Everything Claude Code sends to the model now goes there; `u` again goes back to the accounts.
+
+Per provider, in the menu:
+
+- `t` **Format**: `anthropic`, `openai` (Chat Completions), `responses` (OpenAI Responses), `gemini`.
+- `k` **Key header**: `bearer`, `x-api-key`, `api-key` (Azure), `x-goog-api-key`, `none`.
+- `r` **Mimic client**: `none`, `claude-code`, `codex` (Codex CLI's headers and request body: `originator`, `session-id`, `store: false`, streaming, system prompt as a developer message), `openai-js` (the OpenAI Node SDK's headers).
+- **User-Agent**: your own, over the mimic's.
+- **Max tokens**: a cap on `max_tokens`. Claude Code asks for up to 128000, which many providers refuse; set their limit here.
+- `f` fetch models, `b` refresh balance, `x` remove, `e` open `providers.json`.
+
+### providers.json
+
+`~/.claudia/providers.json` holds every option and is read on each request, so an edit applies at once. Besides the fields above:
+
+```json
+{
+  "id": "relay",
+  "format": "openai",
+  "url": "https://relay.example.com/v1",
+  "key": "sk-...",
+  "model": "gpt-5",
+  "smallModel": "gpt-5-mini",
+  "modelMap": { "sonnet": "gpt-5-mini" },
+  "headers": { "x-team": "core", "x-stainless-os": null },
+  "body": { "reasoning_effort": "high", "stream_options": null },
+  "endpoint": "",
+  "modelsUrl": "",
+  "balanceUrl": "",
+  "balancePath": "",
+  "stream": true,
+  "systemAs": "",
+  "maxTokens": 0
+}
+```
+
+- `modelMap`: part of the model Claude Code asks for → the model to send, checked before `model` and `smallModel`.
+- `headers` and `body` go over everything Claudia sends; `null` removes a header or field.
+- `endpoint`: the full request URL when the provider's path is unusual; `{model}` is replaced (Azure deployments).
+- `modelsUrl`: where the model list is.
+- `balanceUrl` + `balancePath`: a JSON endpoint and the dot path to the amount (`data.balance`).
+- `systemAs` (responses format): `instructions` or `developer`; empty picks `developer` for the codex mimic.
+
+### Balance
+
+Shown for OpenRouter, DeepSeek, Moonshot, SiliconFlow, one-api / new-api style relays (`/dashboard/billing/...`) and any provider you give a `balanceUrl`. The Anthropic, OpenAI and Google APIs have no balance endpoint for an API key, so Claudia says so instead of guessing.
+
+### Limits
+
+- A provider in the `anthropic` format streams live. The other formats are translated, and the reply appears when it is complete.
+- A translated request has a 4 MiB limit; run `/compact` on very long conversations.
+- Server tools that only Anthropic runs (web search inside the API) are left out for other providers.
+- While a provider is in use, `count_tokens` is not sent to Anthropic.
+
+## Claude accounts
+
+For each account, in a new terminal:
+
+```
+claude setup-token
+```
+
+Approve in the browser with the right account and save the `sk-ant-oat01-...` token to:
+
+- Ultra: `~/.claudia/ultra.txt`
+- Pro: `~/.claudia/pro.txt`
+
+Tokens are read within 30 seconds, or at once with `8` on the Accounts page.
+
+- Each request goes on the account that is free: Ultra first, Pro once Ultra reaches the threshold (95% by default), back to Ultra when it resets. The 5-hour and weekly windows count the same.
+- When both are full Claudia waits for the first reset, then sends "continue" by itself.
+- A refused request (429) is resent on the other account at once; a bad token (401) moves to the other account.
+- Overdrive: heavy work on Ultra, light work in parallel on Pro through the `claudia:light` subagent, with a fire effect in your theme's colors.
+- Without token files Claudia only watches the session's own login.
+
+## System prompt
+
+On the **System prompt & mode** page (`s`): `d` turns the edited prompt on and writes `~/.claudia/system-prompt.md` the first time, `o` opens it, `y` exports it again (the old file becomes `.bak`).
+
+Every section of the prompt sits under a marker line. Change a section and it goes with your text on every request; sections you leave alone stay live (date, git status, tools). Delete a section with its marker and it is not sent. Add your own with `<!-- claudia:section id=my-rules scope=session -->`. Remove every marker and the file alone becomes the system prompt. A save takes effect on the next request.
+
+## Lazy mode
+
+On by default at `full`. `l` on the System prompt page, or `/claudia mode`, cycles `off`, `lite`, `full`, `ultra`; saying "normal mode" alone turns it off. The rules ride in the system prompt and in every subagent's task, and the first message carries a short map of the repo's top-level definitions so existing code gets reused. Skills: `/claudia:review`, `/claudia:audit`, `/claudia:debt`, `/claudia:help`.
+
+## Files
+
+Everything lives in `~/.claudia` (set `CLAUDIA_HOME` to move it): `providers.json` (keys in plain text), `ultra.txt`, `pro.txt`, `system-prompt.md`. Never commit them.
+
+## Development
+
+- Tests: `claude plugin test ./claudia`
+- Validate: `claude plugin validate .`
+
+Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,27 +1,18 @@
-# kaitisclauding
+# kaitisclauding · claudia branch
 
-Claude Code için **KAIT** modunun marketplace reposu. Plugin'in kendisi ve ayrıntılı açıklaması: [`kait/`](kait/README.md).
+Marketplace repo for **Claudia**, a Claude Code plugin: Claude account switching, any model provider (Anthropic API key, OpenAI, Responses/Codex, Gemini, relays), a live system prompt editor and lazy mode. Details: [`claudia/`](claudia/README.md).
 
-## Kurulum
-
-Claude Code içinde:
+## Install
 
 ```
-/plugin marketplace add sykait/kaitisclauding
-/plugin install kait@kaitis
-```
-
-## Geliştirme
-
-```
-git clone https://github.com/sykait/kaitisclauding
+git clone -b claudia https://github.com/sykait/kaitisclauding
 claude plugin marketplace add ./kaitisclauding
-claude plugin install kait@kaitis
+claude plugin install claudia@claudia
 ```
 
-Yerel klasörden kurulunca değişiklikler `/reload-plugins` ile hemen yüklenir.
+Installed from a local folder, changes load with `/reload-plugins`.
 
-- Testler: `claude plugin test ./kait`
-- Doğrulama: `claude plugin validate .`
+- Tests: `claude plugin test ./claudia`
+- Validate: `claude plugin validate .`
 
-**Hesap kodlarını (`sk-ant-...`) asla repoya koyma.** Kodlar sadece `%USERPROFILE%\.kaitis\` içinde durur.
+**Never put keys or tokens (`sk-...`) in the repo.** They live only in `~/.claudia/`.
