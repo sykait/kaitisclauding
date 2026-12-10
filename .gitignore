@@ -1,10 +1,8 @@
 # Keys, tokens and personal data never go in the repo
-.kaitis/
 .claudia/
+accounts/
 providers.json
 system-prompt.md
-ultra.txt
-pro.txt
 *.token
 *.key
 .env
@@ -12,9 +10,8 @@ pro.txt
 .credentials.json
 
 # Type files Claude Code writes (made again on every machine)
-claudia/.claude-plugin/types/
+.claude-plugin/types/
 
-# General
 node_modules/
 *.log
 .DS_Store
