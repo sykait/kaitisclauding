@@ -7,23 +7,23 @@ A Claude Code plugin that adds:
 - **A live system prompt editor**: Claude Code's actual system prompt in a file you edit. A save applies to the next request, no restart.
 - **Lazy mode**: rules that push the model to the smallest complete change, given to every subagent too, with review, audit and debt skills.
 
-The menu and status line use your Claude Code theme's own colors, so Claudia matches whatever theme you use.
+The menu and status line use your Claude Code theme's own colors, so Claudia matches whatever theme you use. The plugin ships the black-and-red **Claudia** theme (`themes/claudia.json`) as its main theme.
 
 ## Install
 
 At the prompt of a Claude Code terminal session:
 
 ```
-/plugin install claudia --marketplace veyselpavyoncuoglu/claudia
+/plugin install claudia --marketplace sykait/kaitisclauding
 ```
 
 Answer `y` to add the marketplace, then pick a scope (user is the first one). From a shell:
 
 ```
-claude plugin install claudia --marketplace veyselpavyoncuoglu/claudia
+claude plugin install claudia --marketplace sykait/kaitisclauding
 ```
 
-In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `veyselpavyoncuoglu/claudia`, then Add plugin.
+In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `sykait/kaitisclauding`, then Add plugin.
 
 Updates: `/plugin marketplace update claudia`, then `/reload-plugins`.
 
@@ -142,8 +142,8 @@ Everything lives in `~/.claudia` (set `CLAUDIA_HOME` to move it): `providers.jso
 ## Development
 
 ```
-git clone https://github.com/veyselpavyoncuoglu/claudia
-claude plugin marketplace add ./claudia
+git clone https://github.com/sykait/kaitisclauding
+claude plugin marketplace add ./kaitisclauding
 claude plugin install claudia@claudia
 ```
 

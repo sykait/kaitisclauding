@@ -21,7 +21,7 @@ Claudia is a personal version of KAIT with the same account features, plus provi
 - A section whose text differs from the export is replaced, one deleted from the file is dropped, one the export never saw stays live, new ids are added as `session` sections. No markers: the file is the whole prompt.
 
 ## Lazy mode
-- Adapted from an MIT-licensed rule set (notice in `claudia/THIRD_PARTY_NOTICES.md`). The level's rules ride as the `claudia:lazy` section, are prefixed to every subagent task (`agent.spawn`), and a `git grep` codebase map is added to the first message's context.
+- Adapted from an MIT-licensed rule set (notice in `THIRD_PARTY_NOTICES.md`). The level's rules ride as the `claudia:lazy` section, are prefixed to every subagent task (`agent.spawn`), and a `git grep` codebase map is added to the first message's context.
 
 ## Risks
 - Switching between accounts is not a documented Anthropic use. The user accepted the risk.
