@@ -191,3 +191,76 @@ test('every choice is picked directly, not only cycled',async ($,on) => {
 	expect(conf().providers.find((p: { id: string }) => p.id === 'a').systemAs).toBe('')
 	await ui.unmount()
 })
+
+test('the catalog, the active provider dropdown, rename and the connection test',async ($,on) => {
+	mock.clock(on)
+	mock.store(on)
+	mock.env(on,{ CLAUDIA_HOME: '/home/me/.claudia' })
+	const files: Record<string,string> = {}
+	const sent: { url: string; body: string }[] = []
+	on('fs.exists',($,e) => ({ value: e.path in files }))
+	on('fs.read',($,e) => (e.path in files ? { value: files[e.path]! } : { deny: 'ENOENT' }))
+	on('fs.write',($,e) => {
+		files[e.path] = e.text
+		return { value: undefined }
+	})
+	on('session.id',() => ({ value: 'sid' }))
+	on('ui.toast',() => ({ value: undefined }))
+	on('ui.invalidate',() => ({ value: undefined }))
+	on('http.fetch',($,e) => {
+		sent.push({ url: e.url,body: typeof e.init?.body === 'string' ? e.init.body : '' })
+		if (e.url.endsWith('/models')) return { value: { status: 200,ok: true,headers: {} as Record<string,string>,text: JSON.stringify({ data: [{ id: 'qwen3' },{ id: 'llama4' }] }) } }
+		return { value: { status: 200,ok: true,headers: { 'content-type': 'application/json' } as Record<string,string>,text: JSON.stringify({ choices: [{ message: { content: 'OK' },finish_reason: 'stop' }] }) } }
+	})
+	const conf = () => JSON.parse(Object.entries(files).find(([k]) => k.replace(/\\/g,'/').endsWith('/.claudia/providers.json'))?.[1] ?? 'null')
+
+	const ui = await $.ui.mount({ ...PANE,surface: 'terminal' })
+	await ui.press({ key: 'tab-providers' })
+	const counts = await Promise.all(['catalog','catalog-routers','catalog-local'].map(async k => ((await ui.find({ key: k }))?.props.options as unknown[]).length))
+	expect(counts).toEqual([33,27,11])
+	await ui.select({ key: 'catalog-local',value: 'ollama' })
+	expect(conf().providers[0]).toMatchObject({ id: 'ollama',format: 'openai',url: 'http://localhost:11434/v1',auth: 'none',models: ['llama4','qwen3'] })
+	expect((await ui.find({ type: 'Text',text: /^POST / }))?.text).toBe('POST http://localhost:11434/v1/chat/completions')
+
+	await ui.press({ key: 'test' })
+	expect((await ui.find({ type: 'Text',text: /pick a main model first/ }))?.text).toBe('pick a main model first')
+	await ui.select({ key: 'main',value: 'qwen3' })
+	expect(conf().providers[0].model).toBe('qwen3')
+	await ui.press({ key: 'test' })
+	expect(JSON.parse(sent[sent.length - 1]!.body).model).toBe('qwen3')
+	expect((await ui.find({ type: 'Text',text: /^ok · / }))?.text).toMatch(/^ok · \d+ ms · qwen3 said "OK"$/)
+
+	await ui.input({ key: 'name-ollama-1',text: 'home box' })
+	expect(conf().providers[0].id).toBe('home-box')
+	await ui.select({ key: 'active',value: 'home-box' })
+	expect(conf().active).toBe('home-box')
+	await ui.select({ key: 'active',value: '' })
+	expect(conf().active).toBe(null)
+	await ui.unmount()
+})
+
+test('a provider with hundreds of models keeps the pane drawable',async ($,on) => {
+	mock.clock(on)
+	mock.store(on)
+	mock.env(on,{ CLAUDIA_HOME: '/home/me/.claudia' })
+	const files: Record<string,string> = {}
+	on('fs.exists',($,e) => ({ value: e.path in files }))
+	on('fs.read',($,e) => (e.path in files ? { value: files[e.path]! } : { deny: 'ENOENT' }))
+	on('fs.write',($,e) => {
+		files[e.path] = e.text
+		return { value: undefined }
+	})
+	on('session.id',() => ({ value: 'sid' }))
+	on('ui.toast',() => ({ value: undefined }))
+	on('ui.invalidate',() => ({ value: undefined }))
+	const many = Array.from({ length: 350 },(x,i) => ({ id: `vendor/model-${i}` }))
+	on('http.fetch',() => ({ value: { status: 200,ok: true,headers: {} as Record<string,string>,text: JSON.stringify({ data: many }) } }))
+
+	const ui = await $.ui.mount({ ...PANE,surface: 'terminal' })
+	await ui.press({ key: 'tab-providers' })
+	await ui.input({ key: 'add-0',text: 'sk-or-v1-abc' })
+	expect(((await ui.find({ key: 'main' }))?.props.options as unknown[]).length).toBe(64)
+	await ui.input({ key: 'model-openrouter-1',text: 'model-34',kind: 'change' })
+	expect(((await ui.find({ key: 'main' }))?.props.options as { value: string }[]).map(o => o.value)).toEqual(['vendor/model-34','vendor/model-340','vendor/model-341','vendor/model-342','vendor/model-343','vendor/model-344','vendor/model-345','vendor/model-346','vendor/model-347','vendor/model-348','vendor/model-349'])
+	await ui.unmount()
+})

@@ -81,6 +81,8 @@ type Runtime = {
 	/** providers.json as last read, so an edit is parsed once */
 	confText: string
 	balance: Record<string,string>
+	/** the last connection test of each provider */
+	tested: Record<string,string>
 	/** the engine's own user agent, for the claude-code profile */
 	ua: string
 	sid: string
@@ -128,6 +130,7 @@ const rt: Runtime = {
 	conf: { active: null,providers: [] },
 	confText: '',
 	balance: {},
+	tested: {},
 	ua: '',
 	sid: '',
 	page: 'accounts',
@@ -370,6 +373,9 @@ function provViews(): ClaudiaProvView[] {
 		headers: Object.keys(p.headers).length ? JSON.stringify(p.headers) : '',
 		body: Object.keys(p.body).length ? JSON.stringify(p.body) : '',
 		modelMap: Object.keys(p.modelMap).length ? JSON.stringify(p.modelMap) : '',
+		requestUrl: P.requestUrl(p),
+		modelList: p.models,
+		tested: rt.tested[p.id] ?? '',
 	}))
 }
 
@@ -916,6 +922,83 @@ const statsText = () =>
 		`- provider: ${rt.conf.active ?? 'Claude accounts'}`,
 	].join('\n')
 
+async function addFromCatalog($: EngineInterface,entryId: string) {
+	await loadConf($)
+	const c = P.CATALOG.find(x => x.id === entryId)
+	const p = P.fromCatalog(entryId,rt.conf.providers.map(x => x.id))
+	if (!c || !p) return
+	rt.conf.providers.push(p)
+	rt.sel = p.id
+	rt.filter = ''
+	rt.addSeq++
+	await saveConf($)
+	event($,`Added ${c.name} as ${p.id}. ${c.note ?? 'Paste its key below.'}`,false)
+	await publish($)
+	if (p.auth === 'none') await fetchModels($,p.id)
+}
+
+async function renameProvider($: EngineInterface,text: string) {
+	await loadConf($)
+	const p = prov(rt.sel)
+	const id = text.trim().replace(/[^\w.-]/g,'-')
+	rt.addSeq++
+	if (!p || !id || id === p.id) return publish($)
+	if (prov(id)) {
+		event($,`${id} is taken.`,false)
+		return publish($)
+	}
+	const old = p.id
+	p.id = id
+	if (rt.conf.active === old) rt.conf.active = id
+	rt.sel = id
+	for (const m of [rt.balance,rt.tested]) if (old in m) (m[id] = m[old]!),delete m[old]
+	await saveConf($)
+	event($,`Renamed ${old} to ${id}.`,false)
+	await publish($)
+}
+
+/** One tiny request through the same path real ones take: key, address, format and model at once. */
+async function testProvider($: EngineInterface,id: string) {
+	const p = prov(id)
+	if (!p) return
+	const asked = 'claude-haiku-5-5'
+	const model = P.pickModel(p,asked)
+	if (model === asked && p.format !== 'anthropic') {
+		rt.tested[id] = 'pick a main model first'
+		return publish($)
+	}
+	rt.tested[id] = 'testing…'
+	await publish($)
+	const started = Date.now()
+	try {
+		let text: string
+		if (p.format === 'anthropic') {
+			const oauth = p.key.startsWith('sk-ant-oat')
+			const headers = P.ownHeaders(p,ctx(),{ 'content-type': 'application/json','anthropic-version': '2023-06-01',...(oauth ? { 'anthropic-beta': 'oauth-2025-04-20' } : {}) })
+			// a subscription token only answers what reads as Claude Code
+			const body = { ...P.PING,model,...(oauth ? { system: "You are Claude Code, Anthropic's official CLI for Claude." } : {}) }
+			const r = await $.http.fetch(P.callUrl(p,model,false),{ method: 'POST',headers,body: JSON.stringify(body),timeoutMs: 60_000 })
+			if (!r.ok) throw new Error(`${r.status} ${P.errMessage(r.text)}`)
+			const j = JSON.parse(r.text) as { content?: { type: string; text?: string }[] }
+			text = (j.content ?? []).filter(b => b.type === 'text').map(b => b.text ?? '').join('')
+		} else {
+			const body = P.toProvider({ ...P.PING,model },p,model,ctx())
+			const stream = p.format === 'gemini' ? P.wantsStream(p) : body.stream === true
+			const headers = P.ownHeaders(p,ctx(),{ 'content-type': 'application/json',accept: stream ? 'text/event-stream' : 'application/json' })
+			const r = await $.http.fetch(P.callUrl(p,model,stream),{ method: 'POST',headers,body: JSON.stringify(body),timeoutMs: 60_000 })
+			if (!r.ok) throw new Error(`${r.status} ${P.errMessage(r.text)}`)
+			text = P.fromProvider(p,r.text,r.headers['content-type'] ?? '',{}).text
+		}
+		const said = text.trim().replace(/\s+/g,' ')
+		rt.tested[id] = `ok · ${Date.now() - started} ms · ${model} said "${said.length > 30 ? `${said.slice(0,29)}…` : said}"`
+		event($,`${id} answered in ${Date.now() - started} ms.`,false)
+	} catch (err) {
+		rt.tested[id] = `failed · ${errText(err).slice(0,160)}`
+		event($,`${id} test failed.`,true)
+	}
+	await publish($)
+}
+
 const THRESHOLD_STEPS = [80,85,90,95,98,100]
 
 function makeActions($: EngineInterface): MenuActions {
@@ -946,13 +1029,6 @@ function makeActions($: EngineInterface): MenuActions {
 		toggleAutoContinue: () => changeSettings($,s => void (s.autoContinue = !s.autoContinue),'Auto continue changed.'),
 		reloadTokens: () => reloadTokens($),
 		addProvider: (text: string) => addProvider($,text),
-		nextProvider: async () => {
-			await loadConf($)
-			const ids = rt.conf.providers.map(p => p.id)
-			rt.sel = ids.length ? cycle(ids,rt.sel ?? ids[ids.length - 1]!) : null
-			rt.filter = ''
-			await publish($)
-		},
 		selectProvider: async (id: string) => {
 			rt.sel = id
 			rt.filter = ''
@@ -978,7 +1054,18 @@ function makeActions($: EngineInterface): MenuActions {
 		},
 		setKey: async (key: string) => {
 			rt.addSeq++
-			await editSel($,p => void (p.key = key.trim()),'Key changed.')
+			await editSel($,p => void (p.key = key.trim()),key.trim() ? 'Key saved. Fetching models...' : 'Key removed.')
+			const id = rt.sel
+			if (id && key.trim()) {
+				await fetchModels($,id)
+				await refreshBalance($,id)
+			}
+		},
+		addFromCatalog: (entryId: string) => addFromCatalog($,entryId),
+		useProviderId: (id: string) => useProvider($,id || null),
+		renameProvider: (text: string) => renameProvider($,text),
+		testProvider: async () => {
+			if (rt.sel) await testProvider($,rt.sel)
 		},
 		focusSlot: async (slot: 'model' | 'smallModel') => {
 			rt.slot = slot

@@ -283,3 +283,20 @@ describe('models and balance',() => {
 		expect(own.kind === 'one' && own.read({ data: [{ left: 3 }] })).toBe('$3.00')
 	})
 })
+
+describe('the catalog',() => {
+	test('every entry becomes a working provider with a request URL',async () => {
+		const ids = P.CATALOG.map(c => c.id)
+		expect(new Set(ids).size).toBe(ids.length)
+		for (const c of P.CATALOG) {
+			const p = P.fromCatalog(c.id,[])!
+			expect([p.id,p.format,p.url]).toEqual([c.id,c.format,c.url])
+			expect(() => new URL(P.requestUrl(p).replace('{model}','m'))).not.toThrow()
+		}
+		expect(P.fromCatalog('openrouter',['openrouter'])!.id).toBe('openrouter-2')
+		expect(P.requestUrl(P.fromCatalog('perplexity',[])!)).toBe('https://api.perplexity.ai/chat/completions')
+		expect(P.requestUrl({ ...P.fromCatalog('gemini',[])!,model: 'gemini-2.5-pro' })).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse')
+		expect(P.requestUrl(P.fromCatalog('deepseek-anthropic',[])!)).toBe('https://api.deepseek.com/anthropic/v1/messages')
+		expect(P.fromCatalog('nope',[])).toBe(null)
+	})
+})

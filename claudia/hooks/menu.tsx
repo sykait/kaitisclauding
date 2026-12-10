@@ -3,6 +3,7 @@ import type { EngineInterface,RenderChildren } from 'claude-code'
 import type { ClaudiaAccountView,ClaudiaPage,ClaudiaView } from '../types'
 import * as L from './logic'
 import { C,FORMAT_TONE } from './palette'
+import { CATALOG,GROUPS,groupOf } from './providers'
 import { logoRows } from './pixel'
 import type { Level } from './prompt'
 import { ago,cut,fmtChars,fmtTokens,level,meter } from './ui'
@@ -28,7 +29,10 @@ export type MenuActions = {
 	setToken: (id: string,text: string) => Promise<void>
 	reloadTokens: () => Promise<void>
 	addProvider: (text: string) => Promise<void>
-	nextProvider: () => Promise<void>
+	addFromCatalog: (entryId: string) => Promise<void>
+	useProviderId: (id: string) => Promise<void>
+	renameProvider: (text: string) => Promise<void>
+	testProvider: () => Promise<void>
 	selectProvider: (id: string) => Promise<void>
 	useProvider: () => Promise<void>
 	cycleFormat: () => Promise<void>
@@ -100,7 +104,7 @@ type RenderEvent = Parameters<EngineInterface['ui']['resolve']>[0]
 
 export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,act: MenuActions) {
 	const tbl = $.ui.resolve(e)
-	const { Box,Text,Button,Input } = tbl
+	const { Box,Text,Button,Input,Select } = tbl
 	const props = (e as { props?: { bodyColumns?: number } }).props
 	const width = Math.max(44,Math.min(120,props?.bodyColumns ?? 80))
 	const inner = width - 6
@@ -339,6 +343,22 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 	const sel = view.providers.find(p => p.id === view.sel)
 	const modelValue = (slot: 'model' | 'smallModel',cur: string) => (view.slot === slot && view.filter !== '' ? view.filter : cur)
 	const badge = (fmt: string) => <Text color={FORMAT_TONE[fmt] ?? C.text}>{`[${fmt}]`.padEnd(12)}</Text>
+	// a Select holds 64 options at most: the catalog is split by group, long model lists narrow by name
+	const catalog = (g: string) => CATALOG.filter(c => groupOf(c.id) === g).map(c => ({ value: c.id,label: `${c.name}  ·  ${c.format}` }))
+	const MAX = 64
+	const testTone = (t: string) => (t.startsWith('ok') ? C.ok : t.startsWith('failed') ? C.err : C.dim)
+
+	/** A dropdown in the settings' two columns. */
+	const choose = (key: string,label: string,options: { value: string; label?: string }[],value: string | undefined,onSelect: (v: string) => Promise<void>) => (
+		<Box key={`row-${key}`} flexDirection="row">
+			<Box width={24} flexShrink={0}>
+				<Text color={C.text}>{`   ${label}`}</Text>
+			</Box>
+			<Box flexGrow={1} flexShrink={1}>
+				<Select key={key} options={options} {...(value !== undefined && options.some(o => o.value === value) ? { value } : {})} onSelect={v => void onSelect(v)} />
+			</Box>
+		</Box>
+	)
 
 	const provRow = (p: ClaudiaView['providers'][number]) => (
 		<Box key={`prow-${p.id}`} flexDirection="row">
@@ -352,21 +372,38 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 				{dim(`${p.url}`)}
 			</Box>
 			<Text color={C.dim}>{` ${String(p.models).padStart(4)} models `}</Text>
-			<Text color={p.balance.startsWith('$') || /\d/.test(p.balance) ? C.ok : C.dim}>{cut(p.balance || '—',14)}</Text>
+			<Text color={/\d/.test(p.balance) ? C.ok : C.dim}>{cut(p.balance || '—',14)}</Text>
 		</Box>
 	)
+
+	/** The models a dropdown offers: those matching what is typed, the chosen one first, 64 at most. */
+	const pool = (cur: string) => {
+		const f = view.filter.trim().toLowerCase()
+		const hits = (sel?.modelList ?? []).filter(m => m !== cur && m.toLowerCase().includes(f))
+		return [...(cur && sel?.modelList.includes(cur) ? [cur] : []),...hits].slice(0,MAX).map(m => ({ value: m }))
+	}
 
 	const providersPage = (): RenderChildren[] => [
 		card(
 			'providers',
 			'PROVIDERS',
-			dim(using ? `using ${using.id}` : 'using the Claude accounts'),
+			dim(using ? `requests go to ${using.id}` : 'requests go to the Claude accounts'),
 			[
-				...(view.providers.length === 0 ? [dim('None yet. Paste an API key, or "url key", below.')] : view.providers.map(provRow)),
-				<Input key={`add-${seq}`} label="+ Add          " placeholder='API key, or "url key" (Enter)' submitLabel="add" onSubmit={v => void act.addProvider(v)} />,
-				setting('next','n','Next provider',dim(sel ? `editing ${sel.id}` : 'pick one to edit'),act.nextProvider),
+				choose(
+					'active',
+					'Send requests to',
+					[{ value: '',label: 'Claude accounts (no provider)' },...view.providers.slice(0,MAX - 1).map(p => ({ value: p.id,label: `${p.id}  ·  ${p.format}${p.model ? `  ·  ${p.model}` : ''}` }))],
+					view.activeProv ?? '',
+					act.useProviderId,
+				),
+				...(view.providers.length ? [choose('edit','Edit',view.providers.slice(0,MAX).map(p => ({ value: p.id,label: `${p.id}  ·  ${p.url}` })),sel?.id,act.selectProvider)] : []),
+				...(view.providers.length === 0 ? [dim('   None yet: pick one from the catalog, or paste a key.')] : view.providers.map(provRow)),
 			],
 		),
+		card('add','ADD A PROVIDER',dim(`${CATALOG.length} known`),[
+			...GROUPS.map((g,i) => choose(['catalog','catalog-routers','catalog-local'][i]!,g,catalog(g),undefined,act.addFromCatalog)),
+			<Input key={`add-${seq}`} label="   Or paste            " placeholder='API key, or "url key" (Enter)' submitLabel="add" onSubmit={v => void act.addProvider(v)} />,
+		]),
 		...(sel
 			? [
 					card(
@@ -377,6 +414,8 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 						</Text>,
 						[
 							setting('use','u','Send requests here',sw(sel.id === view.activeProv,['in use','off']),act.useProvider),
+							setting('test','y','Test the connection',<Text color={testTone(sel.tested)} wrap="truncate-end">{sel.tested || 'sends one tiny request'}</Text>,act.testProvider),
+							field(`name-${sel.id}`,'Name',sel.id,'letters, digits, - . _',act.renameProvider),
 							setting('format','t','Format',pills('fmt',[{ value: 'anthropic' },{ value: 'openai' },{ value: 'responses' },{ value: 'gemini' }],sel.format,v => act.setChoice('format',v)),act.cycleFormat),
 							setting(
 								'auth',
@@ -400,55 +439,70 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 								pills('sysas',[{ value: '',label: 'auto' },{ value: 'instructions' },{ value: 'developer',label: 'developer msg' }],sel.systemAs,v => act.setChoice('systemAs',v)),
 								act.cycleSystemAs,
 							),
-							setting('models','f','Fetch models',dim(`${sel.models} listed`),act.fetchModels),
 							setting('balance','b','Refresh balance',<Text color={/\d/.test(sel.balance) ? C.ok : C.dim}>{sel.balance || '?'}</Text>,act.refreshBalance),
 						],
 						sel.id === view.activeProv,
 					),
-					card('models','MODELS',dim(sel.format === 'anthropic' ? 'empty main model: what Claude Code asks for' : 'type to filter, Enter or pick'),[
+					card('conn','CONNECTION',dim(sel.hasKey ? 'key set' : sel.auth === 'none' ? 'no key needed' : 'no key yet'),[
+						field(`key-${sel.id}`,sel.hasKey ? 'Replace key' : 'API key','','paste, Enter · models are fetched right after',act.setKey),
+						field(`url-${sel.id}`,'Base URL',sel.baseUrl,'the provider\'s address',v => act.setProvText('url',v)),
+						field(`end-${sel.id}`,'API endpoint',sel.endpoint,'full request URL, {model} is replaced · empty: from Base URL',v => act.setProvText('endpoint',v)),
+						<Box flexDirection="row">
+							<Box width={24} flexShrink={0}>
+								{dim('   Requests go to')}
+							</Box>
+							<Box flexGrow={1} flexShrink={1}>
+								<Text color={C.teal} wrap="truncate-middle">
+									POST {sel.requestUrl}
+								</Text>
+							</Box>
+						</Box>,
+						field(`murl-${sel.id}`,'Models URL',sel.modelsUrl,'empty: from Base URL',v => act.setProvText('modelsUrl',v)),
+						field(`ua-${sel.id}`,'User-Agent',sel.userAgent,'empty: from "look like"',act.setUserAgent),
+					]),
+					card('models','MODELS',dim(`${sel.models} listed`),[
+						setting('models','f','Fetch models',dim(sel.models ? 'fetch again' : 'ask the provider for its list'),act.fetchModels),
+						...(sel.modelList.length
+							? [
+									choose('main','Main model',pool(sel.model),sel.model,v => act.focusSlot('model').then(() => act.setModel(v))),
+									choose('small','Small model',pool(sel.smallModel),sel.smallModel,v => act.focusSlot('smallModel').then(() => act.setModel(v))),
+									...(sel.modelList.length > MAX ? [dim(`   ${sel.modelList.length} models: the lists show ${MAX}, type a part of a name below to narrow them`)] : []),
+								]
+							: []),
 						<Input
 							key={`model-${sel.id}-${seq}`}
-							label="Main model      "
+							label="   Main, by name        "
 							value={modelValue('model',sel.model)}
-							placeholder={sel.format === 'anthropic' ? 'what Claude Code asks for' : 'type to filter'}
+							placeholder={sel.format === 'anthropic' ? 'empty: what Claude Code asks for' : 'type to filter or name one'}
 							onInput={v => void act.focusSlot('model').then(() => act.filterModels(v))}
 							onSubmit={v => void act.focusSlot('model').then(() => act.setModel(v))}
 						/>,
 						<Input
 							key={`small-${sel.id}-${seq}`}
-							label="Small model     "
+							label="   Small, by name       "
 							value={modelValue('smallModel',sel.smallModel)}
-							placeholder="for quick haiku requests, empty: main model"
+							placeholder="for quick haiku requests · empty: main model"
 							onInput={v => void act.focusSlot('smallModel').then(() => act.filterModels(v))}
 							onSubmit={v => void act.focusSlot('smallModel').then(() => act.setModel(v))}
 						/>,
 						...view.matches.map(m => (
 							<Button key={`m-${m}`} plain onPress={() => act.setModel(m)}>
-								<Text color={m === sel.model || m === sel.smallModel ? C.accent : C.text}>{`  ${view.slot === 'model' ? '▸' : '▹'} ${m}`}</Text>
+								<Text color={m === sel.model || m === sel.smallModel ? C.accent : C.text}>{`     ${view.slot === 'model' ? '▸' : '▹'} ${m}`}</Text>
 							</Button>
 						)),
 						field(`max-${sel.id}`,'Max tokens',sel.maxTokens ? String(sel.maxTokens) : '','empty: what Claude Code asks for',act.setMaxTokens),
-					]),
-					card('conn','CONNECTION',dim(sel.hasKey ? 'key set' : 'no key'),[
-						field(`key-${sel.id}`,'New key','','paste, Enter',act.setKey),
-						field(`url-${sel.id}`,'URL',sel.baseUrl,'base address',v => act.setProvText('url',v)),
-						field(`ua-${sel.id}`,'User-Agent',sel.userAgent,'empty: from "look like"',act.setUserAgent),
-						field(`end-${sel.id}`,'Endpoint',sel.endpoint,'full URL, {model} replaced · empty: from URL',v => act.setProvText('endpoint',v)),
-						field(`murl-${sel.id}`,'Models URL',sel.modelsUrl,'empty: from URL',v => act.setProvText('modelsUrl',v)),
+						field(`map-${sel.id}`,'Model map JSON',sel.modelMap,'{"sonnet": "gpt-5-mini"} · part of the asked model → this one',v => act.setProvJson('modelMap',v)),
 					]),
 					card('adv','ADVANCED',dim('null removes a header or field'),[
 						field(`hdr-${sel.id}`,'Headers JSON',sel.headers,'{"x-name": "value", "drop-me": null}',v => act.setProvJson('headers',v)),
 						field(`body-${sel.id}`,'Body JSON',sel.body,'{"reasoning_effort": "high"}',v => act.setProvJson('body',v)),
-						field(`map-${sel.id}`,'Model map JSON',sel.modelMap,'{"sonnet": "gpt-5-mini"}',v => act.setProvJson('modelMap',v)),
 						field(`burl-${sel.id}`,'Balance URL',sel.balanceUrl,'empty: known hosts and relays',v => act.setProvText('balanceUrl',v)),
-						field(`bpath-${sel.id}`,'Balance path',sel.balancePath,'dot path, e.g. data.balance',v => act.setProvText('balancePath',v)),
+						field(`bpath-${sel.id}`,'Balance path',sel.balancePath,'dot path in its JSON, e.g. data.balance',v => act.setProvText('balancePath',v)),
 						setting('remove','x','Remove provider',dim(sel.id),act.removeProvider),
 						setting('file','e','Open providers.json',dim('every option, read on each request'),act.openProviders),
 					]),
 				]
-			: [
-					card('nosel','NOTHING SELECTED',dim(''),[dim('Pick a provider above, or press n.'),setting('file','e','Open providers.json',dim('every option'),act.openProviders)]),
-				]),
+			: []),
 	]
 
 	// ---------- system prompt ----------
@@ -593,7 +647,9 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 				</Text>
 				<Text color={C.dim}>{view.lastEventAt > 0 ? ago(view.lastEventAt,now,L.fmtClock) : ''}</Text>
 			</Box>
-			<Text color={C.dim}>{'  a p s l g  pages  ·  letters and digits act  ·  scroll for more  ·  esc closes'}</Text>
+			<Text color={C.dim} wrap="truncate-end">
+				{'  a p s l g pages · keys act · scroll for more · esc closes'}
+			</Text>
 		</Box>
 	)
 }

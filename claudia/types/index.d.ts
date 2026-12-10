@@ -55,6 +55,11 @@ export type ClaudiaProvView = {
 	headers: string
 	body: string
 	modelMap: string
+	/** where its model requests go now */
+	requestUrl: string
+	modelList: string[]
+	/** the last connection test */
+	tested: string
 }
 
 export type ClaudiaSectionView = { id: string; chars: number; scope: string; off: boolean }

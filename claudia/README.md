@@ -33,7 +33,7 @@ Installed from a local folder, edits load with `/reload-plugins`.
 
 ## Providers
 
-Open `/claudia`, press `p`, paste into **Add** and press Enter:
+Open `/claudia` and press `p`. Pick a provider from the catalog (71 of them in three dropdowns: model makers, routers and clouds, local and custom): Claudia fills in the format, address and key header, then you paste the key and the models are fetched. Or paste into **Or paste** and press Enter:
 
 | You paste | You get |
 |---|---|
@@ -45,7 +45,7 @@ Open `/claudia`, press `p`, paste into **Add** and press Enter:
 | `https://host/path key` | anything else; the format is guessed from the address |
 | `http://localhost:11434/v1` | a local server with no key (Ollama, LM Studio, vLLM) |
 
-Claudia then fetches the model list. Pick the **Main model** (type to filter, Enter or click one), optionally a **Small model** for Claude Code's quick haiku requests, then press `u` to use the provider. Everything Claude Code sends to the model now goes there; `u` again goes back to the accounts.
+Claudia then fetches the model list. Pick the **Main model** and optionally a **Small model** for Claude Code's quick haiku requests from their dropdowns (type part of a name to narrow long lists), press `y` to send one tiny test request, then choose the provider under **Send requests to** (or press `u`). Everything Claude Code sends to the model now goes there; pick **Claude accounts** to go back. The **API endpoint** field overrides the request address, and the line under it shows exactly where requests go.
 
 Per provider, in the menu:
 

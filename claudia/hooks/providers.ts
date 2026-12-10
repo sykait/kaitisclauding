@@ -907,3 +907,123 @@ export function oneApiBalance(sub: any,usage: any): string | null {
 	if (typeof limit !== 'number') return null
 	return money(limit - num(usage?.total_usage) / 100)
 }
+
+// ---------- catalog ----------
+
+export type CatalogEntry = {
+	id: string
+	name: string
+	format: Fmt
+	url: string
+	auth?: Auth
+	endpoint?: string
+	modelsUrl?: string
+	mimic?: Mimic
+	/** what to paste or change, shown under the pick */
+	note?: string
+}
+
+export const GROUPS = ['Model makers','Routers & clouds','Local & custom'] as const
+
+const MAKERS = new Set(['anthropic','baichuan','claude','codestral','codex','cohere','deepseek','deepseek-anthropic','gemini','gemini-openai','hunyuan','inception','kimi-anthropic','minimax','minimax-anthropic','mistral','moonshot','moonshot-cn','openai','openai-chat','perplexity','qianfan','qwen','qwen-cn','stepfun','upstage','volcengine','xai','yi','zai','zai-anthropic','zhipu','zhipu-anthropic'])
+const LOCAL = new Set(['custom-anthropic','custom-gemini','custom-openai','custom-responses','jan','litellm','llamacpp','lmstudio','ollama','relay','vllm'])
+
+/** Which dropdown an entry sits in: a Select holds 64 options at most. */
+export const groupOf = (id: string): (typeof GROUPS)[number] => (MAKERS.has(id) ? 'Model makers' : LOCAL.has(id) ? 'Local & custom' : 'Routers & clouds')
+
+const oa = (id: string,name: string,url: string,extra: Partial<CatalogEntry> = {}): CatalogEntry => ({ id,name,format: 'openai',url,...extra })
+const an = (id: string,name: string,url: string,extra: Partial<CatalogEntry> = {}): CatalogEntry => ({ id,name,format: 'anthropic',url,auth: 'bearer',...extra })
+
+/** Every provider Claudia knows how to reach, ready to add with a key. */
+export const CATALOG: readonly CatalogEntry[] = [
+	{ id: 'anthropic',name: 'Anthropic API',format: 'anthropic',url: 'https://api.anthropic.com',auth: 'x-api-key',note: 'sk-ant-api03-… from console.anthropic.com' },
+	{ id: 'claude',name: 'Claude subscription token',format: 'anthropic',url: 'https://api.anthropic.com',auth: 'bearer',note: 'sk-ant-oat01-… from claude setup-token' },
+	{ id: 'openai',name: 'OpenAI (Responses)',format: 'responses',url: 'https://api.openai.com/v1',note: 'sk-proj-… from platform.openai.com' },
+	oa('openai-chat','OpenAI (Chat Completions)','https://api.openai.com/v1'),
+	{ id: 'codex',name: 'ChatGPT Codex (subscription)',format: 'responses',url: 'https://chatgpt.com/backend-api/codex',mimic: 'codex',note: 'ChatGPT access token; add your chatgpt-account-id header' },
+	{ id: 'gemini',name: 'Google Gemini',format: 'gemini',url: 'https://generativelanguage.googleapis.com/v1beta',auth: 'x-goog-api-key',note: 'AIza… from aistudio.google.com' },
+	oa('gemini-openai','Google Gemini (OpenAI API)','https://generativelanguage.googleapis.com/v1beta/openai'),
+	oa('openrouter','OpenRouter','https://openrouter.ai/api/v1',{ note: 'sk-or-… from openrouter.ai' }),
+	an('openrouter-anthropic','OpenRouter (Anthropic API)','https://openrouter.ai/api'),
+	oa('vercel','Vercel AI Gateway','https://ai-gateway.vercel.sh/v1'),
+	an('vercel-anthropic','Vercel AI Gateway (Anthropic API)','https://ai-gateway.vercel.sh'),
+	oa('deepseek','DeepSeek','https://api.deepseek.com/v1'),
+	an('deepseek-anthropic','DeepSeek (Anthropic API)','https://api.deepseek.com/anthropic'),
+	oa('xai','xAI Grok','https://api.x.ai/v1'),
+	oa('mistral','Mistral','https://api.mistral.ai/v1'),
+	oa('codestral','Mistral Codestral','https://codestral.mistral.ai/v1'),
+	oa('groq','Groq','https://api.groq.com/openai/v1'),
+	oa('cerebras','Cerebras','https://api.cerebras.ai/v1'),
+	oa('sambanova','SambaNova','https://api.sambanova.ai/v1'),
+	oa('together','Together AI','https://api.together.xyz/v1'),
+	oa('fireworks','Fireworks AI','https://api.fireworks.ai/inference/v1'),
+	oa('deepinfra','DeepInfra','https://api.deepinfra.com/v1/openai'),
+	oa('hyperbolic','Hyperbolic','https://api.hyperbolic.xyz/v1'),
+	oa('perplexity','Perplexity','https://api.perplexity.ai',{ endpoint: 'https://api.perplexity.ai/chat/completions' }),
+	oa('cohere','Cohere (OpenAI API)','https://api.cohere.ai/compatibility/v1'),
+	oa('huggingface','Hugging Face router','https://router.huggingface.co/v1'),
+	oa('nvidia','NVIDIA NIM','https://integrate.api.nvidia.com/v1'),
+	oa('github','GitHub Models','https://models.github.ai/inference',{ modelsUrl: 'https://models.github.ai/catalog/models',note: 'a GitHub token with models:read' }),
+	oa('azure','Azure OpenAI','https://YOUR-RESOURCE.openai.azure.com',{
+		auth: 'api-key',
+		endpoint: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/{model}/chat/completions?api-version=2024-10-21',
+		note: 'set YOUR-RESOURCE in URL and Endpoint; the model is your deployment name',
+	}),
+	oa('cloudflare','Cloudflare Workers AI','https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1',{ note: 'set ACCOUNT_ID in URL' }),
+	oa('moonshot','Moonshot Kimi','https://api.moonshot.ai/v1'),
+	oa('moonshot-cn','Moonshot Kimi (China)','https://api.moonshot.cn/v1'),
+	an('kimi-anthropic','Moonshot Kimi (Anthropic API)','https://api.moonshot.ai/anthropic'),
+	oa('zai','Z.ai GLM','https://api.z.ai/api/paas/v4'),
+	an('zai-anthropic','Z.ai GLM (Anthropic API)','https://api.z.ai/api/anthropic'),
+	oa('zhipu','Zhipu GLM (China)','https://open.bigmodel.cn/api/paas/v4'),
+	an('zhipu-anthropic','Zhipu GLM (China, Anthropic API)','https://open.bigmodel.cn/api/anthropic'),
+	oa('qwen','Alibaba Qwen (DashScope)','https://dashscope-intl.aliyuncs.com/compatible-mode/v1'),
+	oa('qwen-cn','Alibaba Qwen (DashScope China)','https://dashscope.aliyuncs.com/compatible-mode/v1'),
+	oa('minimax','MiniMax','https://api.minimax.io/v1'),
+	an('minimax-anthropic','MiniMax (Anthropic API)','https://api.minimax.io/anthropic'),
+	oa('siliconflow','SiliconFlow','https://api.siliconflow.com/v1'),
+	oa('siliconflow-cn','SiliconFlow (China)','https://api.siliconflow.cn/v1'),
+	oa('volcengine','Volcengine Ark (Doubao)','https://ark.cn-beijing.volces.com/api/v3'),
+	oa('hunyuan','Tencent Hunyuan','https://api.hunyuan.cloud.tencent.com/v1'),
+	oa('qianfan','Baidu Qianfan','https://qianfan.baidubce.com/v2'),
+	oa('stepfun','StepFun','https://api.stepfun.com/v1'),
+	oa('baichuan','Baichuan','https://api.baichuan-ai.com/v1'),
+	oa('yi','01.AI Yi','https://api.lingyiwanwu.com/v1'),
+	oa('upstage','Upstage Solar','https://api.upstage.ai/v1'),
+	oa('inception','Inception Mercury','https://api.inceptionlabs.ai/v1'),
+	oa('chutes','Chutes','https://llm.chutes.ai/v1'),
+	oa('venice','Venice','https://api.venice.ai/api/v1'),
+	oa('featherless','Featherless','https://api.featherless.ai/v1'),
+	oa('baseten','Baseten','https://inference.baseten.co/v1'),
+	oa('scaleway','Scaleway','https://api.scaleway.ai/v1'),
+	oa('ovh','OVHcloud AI Endpoints','https://oai.endpoints.kepler.ai.cloud.ovh.net/v1'),
+	oa('aimlapi','AI/ML API','https://api.aimlapi.com/v1'),
+	oa('requesty','Requesty','https://router.requesty.ai/v1'),
+	oa('poe','Poe','https://api.poe.com/v1'),
+	oa('litellm','LiteLLM proxy','http://localhost:4000/v1',{ note: 'your proxy key, or none' }),
+	oa('ollama','Ollama (local)','http://localhost:11434/v1',{ auth: 'none',note: 'no key needed' }),
+	oa('lmstudio','LM Studio (local)','http://localhost:1234/v1',{ auth: 'none',note: 'no key needed' }),
+	oa('vllm','vLLM (local)','http://localhost:8000/v1',{ auth: 'none',note: 'no key needed' }),
+	oa('llamacpp','llama.cpp server (local)','http://localhost:8080/v1',{ auth: 'none',note: 'no key needed' }),
+	oa('jan','Jan (local)','http://localhost:1337/v1',{ auth: 'none',note: 'no key needed' }),
+	oa('relay','Relay (one-api, new-api)','https://YOUR-RELAY/v1',{ note: 'set the address; balance reads from the relay' }),
+	oa('custom-openai','Custom, OpenAI-compatible','https://YOUR-HOST/v1',{ note: 'set the address' }),
+	an('custom-anthropic','Custom, Anthropic-compatible','https://YOUR-HOST',{ note: 'set the address' }),
+	{ id: 'custom-responses',name: 'Custom, OpenAI Responses',format: 'responses',url: 'https://YOUR-HOST/v1',note: 'set the address' },
+	{ id: 'custom-gemini',name: 'Custom, Gemini-compatible',format: 'gemini',url: 'https://YOUR-HOST/v1beta',auth: 'x-goog-api-key',note: 'set the address' },
+]
+
+/** A new provider from a catalog entry, under an id not yet taken. */
+export function fromCatalog(entryId: string,taken: readonly string[],key = ''): Prov | null {
+	const c = CATALOG.find(x => x.id === entryId)
+	if (!c) return null
+	let id = c.id
+	for (let n = 2; taken.includes(id); n++) id = `${c.id}-${n}`
+	return normProv({ id,format: c.format,url: c.url,auth: c.auth,endpoint: c.endpoint ?? '',modelsUrl: c.modelsUrl ?? '',mimic: c.mimic,key })
+}
+
+/** Where a model request of this provider goes now, the model shown as {model} when none is set. */
+export const requestUrl = (p: Prov) => callUrl(p,p.model || '{model}',wantsStream(p))
+
+/** The smallest request a provider answers: is the key, address and format right? */
+export const PING = { max_tokens: 16,stream: false,messages: [{ role: 'user',content: 'Reply with the single word OK.' }] }
