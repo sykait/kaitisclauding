@@ -25,6 +25,7 @@ Installed from a local folder, edits load with `/reload-plugins`.
 
 - `/claudia`: the panel, where every option lives. `a` Accounts, `p` Providers, `s` System prompt, `l` Lazy mode, `g` General. Letters and digits act, the page scrolls, Esc closes.
 - `/claudia status`: everything as text.
+- `/claudia login`: connect another Claude account in the browser.
 - `/claudia provider <id>`: send every model request to that provider. `/claudia provider off`: back to the Claude accounts.
 - `/claudia model <id>`: the active provider's main model.
 - `/claudia mode off|lite|full|ultra`: lazy mode level.
@@ -101,24 +102,19 @@ Shown for OpenRouter, DeepSeek, Moonshot, SiliconFlow, one-api / new-api style r
 
 ## Claude accounts
 
-For each account, in a new terminal:
+Connect as many Claude accounts as you like on the Accounts page (`a`):
 
-```
-claude setup-token
-```
+- **Connect a Claude account** (`c`, or `/claudia login`): the browser opens Claude's sign-in, the same one `claude setup-token` uses. Authorize, copy the code the page shows, paste it into **Code**. The account is saved under its email name.
+- **Or paste a token**: `sk-ant-oat01-…`, or `name sk-ant-oat01-…` to name it.
+- **Run claude setup-token** (`w`): the official command in a new terminal window, if the browser sign-in can't finish.
 
-Approve in the browser with the right account and save the `sk-ant-oat01-...` token to:
+Tokens live in `~/.claudia/accounts/<name>.txt`, one per account (older `~/.claudia/ultra.txt` and `pro.txt` are still read). **Primary account** lists only connected accounts; `✕ remove` disconnects one.
 
-- Ultra: `~/.claudia/ultra.txt`
-- Pro: `~/.claudia/pro.txt`
-
-Or paste each token into the **Ultra token** / **Pro token** field on the Accounts page (an empty field removes it). Files are read within 30 seconds, or at once with `8`. The **LOGIN** row is Claude Code's own login, used when no token is set; its usage comes from the engine's last reply.
-
-- Each request goes on the account that is free: Ultra first, Pro once Ultra reaches the threshold (95% by default), back to Ultra when it resets. The 5-hour and weekly windows count the same.
-- When both are full Claudia waits for the first reset, then sends "continue" by itself.
-- A refused request (429) is resent on the other account at once; a bad token (401) moves to the other account.
-- Overdrive: heavy work on Ultra, light work in parallel on Pro through the `claudia:light` subagent, with a fire effect in your theme's colors.
-- Without token files Claudia only watches the session's own login.
+- Each request goes on the first account in priority order that is under the threshold (95% by default), and back to the primary when it resets. The 5-hour and weekly windows count the same.
+- When every account is full Claudia waits for the first reset, then sends "continue" by itself.
+- A refused request (429) is resent on the next account at once; a bad token (401) moves on too.
+- Overdrive: heavy work on the primary, light work in parallel on the last account through the `claudia:light` subagent.
+- With no account connected Claudia uses Claude Code's own login (the **LOGIN** row) and shows its usage.
 
 ## System prompt
 

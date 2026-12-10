@@ -161,9 +161,9 @@ describe('requests and tokens',() => {
 	})
 
 	test('settings from the store are cleaned',async () => {
-		const s = L.normalizeSettings({ mode: 'bogus',order: ['pro','pro','x'],threshold: 7,overdrive: true,continueText: '  ' })
+		const s = L.normalizeSettings({ mode: 'bogus',order: ['pro','pro','Bad Name!',3],threshold: 7,overdrive: true,continueText: '  ' })
 		expect(s.mode).toBe('switch')
-		expect(s.order).toEqual(['pro','ultra'])
+		expect(s.order).toEqual(['pro'])
 		expect(s.threshold).toBe(50)
 		expect(s.overdrive).toBe(true)
 		expect(s.continueText).toBe('continue')
@@ -178,6 +178,24 @@ describe('the login\'s own reading',() => {
 		const u = L.sessionUsage([{ kind: 'five_hour',percentUsed: 42.5,resetsAt: '2026-12-01T12:00:00Z' },{ kind: 'seven_day',percentUsed: 7 }],undefined,NOW)
 		expect(u!.windows).toEqual({ '5h': { util: 42.5,resetAt: Date.UTC(2026,11,1,12) },'7d': { util: 7,resetAt: 0 } })
 		expect(L.sessionUsage([],undefined,NOW)).toBe(null)
+	})
+})
+
+describe('any number of accounts',() => {
+	test('names become ids, the kept order leads and new accounts follow by name',async () => {
+		expect([L.accountId('Work Max'),L.accountId('me.work@example.com'),L.accountId('session'),L.accountId('  ')]).toEqual(['work-max','me.work','session-2',''])
+		expect(L.orderOf(['pro','gone','ultra'],['ultra','zeta','alpha','pro'])).toEqual(['pro','ultra','alpha','zeta'])
+		const tok = 'sk-ant-oat01-' + 'x'.repeat(40)
+		expect(L.parseTokenLine(`Team A ${tok}`)).toEqual({ name: 'team',token: tok })
+		expect(L.parseTokenLine(`work: ${tok}`)).toEqual({ name: 'work',token: tok })
+		expect(L.parseTokenLine(tok)).toEqual({ name: '',token: tok })
+		expect(L.parseTokenLine('hello')).toBe(null)
+	})
+
+	test('overdrive sends light work to the last of many accounts',async () => {
+		const u = { a: usage({}),b: usage({}),c: usage({}) }
+		expect(L.pickAccount(S({ overdrive: true,order: ['a','b','c'] }),['a','b','c'],u,NOW,{ kind: 'light',current: null })).toBe('c')
+		expect(L.pickAccount(S({ order: ['a','b','c'] }),['a','b','c'],{ ...u,a: usage({ '5h': [99,NOW + H] }) },NOW,{ kind: 'heavy',current: null })).toBe('b')
 	})
 })
 

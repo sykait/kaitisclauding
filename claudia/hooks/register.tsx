@@ -5,6 +5,7 @@ import type { ClaudiaAccountView,ClaudiaPage,ClaudiaProvView,ClaudiaSectionView,
 import * as L from './logic'
 import { MENU_ID,renderMenu,type MenuActions } from './menu'
 import * as Q from './prompt'
+import * as O from './oauth'
 import * as P from './providers'
 import { renderBand,renderStatusLine } from './status'
 
@@ -50,6 +51,7 @@ const INITIAL_VIEW: ClaudiaView = {
 	addSeq: 0,
 	dir: '',
 	promptInfo: '',
+	connect: null,
 	sections: [],
 	stats: { cost: 0,context: 0,contextPct: 0,turns: 0,busyMs: 0 },
 }
@@ -98,6 +100,8 @@ type Runtime = {
 	exporting: boolean
 	/** the engine's sections at the last render, for the section list */
 	secs: Omit<ClaudiaSectionView,'off'>[]
+	/** a browser sign-in waiting for its code */
+	login: O.Pending | null
 	turnStart: number
 	turns: number
 	busyMs: number
@@ -143,6 +147,7 @@ const rt: Runtime = {
 	promptInfo: '',
 	exporting: false,
 	secs: [],
+	login: null,
 	turnStart: 0,
 	turns: 0,
 	busyMs: 0,
@@ -169,17 +174,25 @@ async function resolveDirs($: EngineInterface) {
 	rt.dir = own && own.trim() !== '' ? own : join(home,'.claudia')
 }
 
+const accountsDir = () => join(rt.dir,'accounts')
+
+/** Every token file: one per account under accounts/, and the older ultra.txt and pro.txt beside them. */
 async function loadTokens($: EngineInterface) {
 	const found: Record<string,string> = {}
-	for (const id of L.KNOWN_ACCOUNTS) {
+	const read = async (id: string,path: string) => {
 		try {
-			const text = await $.fs.read(join(rt.dir,`${id}.txt`))
-			const token = typeof text === 'string' ? L.cleanToken(text) : null
-			if (token) found[id] = token
+			const token = L.cleanToken(await $.fs.read(path))
+			if (token && !found[id]) found[id] = token
 		} catch {
-			// no file: the account is not set up
+			// no file, or not readable: no account
 		}
 	}
+	const files = await $.fs.list(accountsDir()).catch(() => [])
+	for (const f of files) {
+		const id = f.name.replace(/\.txt$/i,'')
+		if (f.kind === 'file' && /\.txt$/i.test(f.name) && L.accountId(id) === id) await read(id,join(accountsDir(),f.name))
+	}
+	for (const id of L.LEGACY_ACCOUNTS) await read(id,join(rt.dir,`${id}.txt`))
 	for (const id of Object.keys(found)) {
 		const u = rt.usage[id]
 		if (rt.tokens[id] !== found[id] && u?.badToken) rt.usage[id] = { ...u,badToken: false }
@@ -312,15 +325,17 @@ const prov = (id: string | null) => (id ? rt.conf.providers.find(p => p.id === i
 const activeProv = () => prov(rt.conf.active)
 const ctx = (): P.Ctx => ({ ua: rt.ua,sid: rt.sid })
 
+/** The connected accounts in priority order. */
+const accounts = () => L.orderOf(rt.settings.order,Object.keys(rt.tokens))
+
 function routable(): string[] {
-	const withToken = rt.settings.order.filter(id => rt.tokens[id] !== undefined)
-	return withToken.length > 0 ? withToken : [L.BASE]
+	const ids = accounts()
+	return ids.length > 0 ? ids : [L.BASE]
 }
 
 function accountViews(now: number): ClaudiaAccountView[] {
 	const s = rt.settings
-	const ids = Object.keys(rt.tokens).length > 0 ? s.order : [L.BASE,...s.order]
-	return ids.map(id => {
+	return routable().map(id => {
 		const u = rt.usage[id]
 		const hasToken = id === L.BASE ? true : rt.tokens[id] !== undefined
 		let state = 'unknown'
@@ -407,6 +422,7 @@ function buildView(now: number): ClaudiaView {
 		addSeq: rt.addSeq,
 		dir: rt.dir,
 		promptInfo: rt.promptInfo,
+		connect: rt.login ? { url: rt.login.url,startedAt: rt.login.startedAt } : null,
 		sections: rt.secs.map(x => ({ ...x,off: rt.settings.promptOff.includes(x.id) })),
 		stats: { cost: rt.cost,context: rt.context,contextPct: rt.contextPct,turns: rt.turns,busyMs: rt.busyMs },
 	}
@@ -815,14 +831,14 @@ async function changeSettings($: EngineInterface,fn: (s: L.Settings) => void,not
 
 async function toggleOverdrive($: EngineInterface) {
 	const on = !rt.settings.overdrive
-	await changeSettings($,s => void (s.overdrive = on),on ? 'OVERDRIVE on: heavy work on Ultra, light work on Pro.' : 'Overdrive off.')
-	if (on && routable().length < 2) event($,'Overdrive needs both account tokens (ultra.txt and pro.txt).',true)
+	await changeSettings($,s => void (s.overdrive = on),on ? `OVERDRIVE on: heavy work on ${L.label(routable()[0])}, light work on ${L.label(routable()[routable().length - 1])}.` : 'Overdrive off.')
+	if (on && routable().length < 2) event($,'Overdrive needs two connected accounts.',true)
 }
 
 async function reloadTokens($: EngineInterface) {
 	await loadTokens($)
 	const ids = Object.keys(rt.tokens)
-	event($,ids.length === 0 ? `No tokens found in ${rt.dir}` : `Read ${ids.length} account tokens: ${ids.map(L.label).join(', ')}.`,false)
+	event($,ids.length === 0 ? `No accounts in ${accountsDir()}` : `${ids.length} accounts: ${ids.map(L.label).join(', ')}.`,false)
 	await publish($)
 }
 
@@ -854,23 +870,101 @@ async function readSession($: EngineInterface) {
 	}
 }
 
-async function setToken($: EngineInterface,id: string,text: string) {
+/** Saves a token as an account, under its name or the next free "account-N". */
+async function saveAccount($: EngineInterface,name: string,token: string): Promise<string> {
+	let id = L.accountId(name) || 'account'
+	const base = id
+	for (let n = 2; rt.tokens[id] !== undefined && rt.tokens[id] !== token; n++) id = `${base}-${n}`
+	if (!name) {
+		id = 'account-1'
+		for (let n = 2; rt.tokens[id] !== undefined; n++) id = `account-${n}`
+	}
+	await $.fs.write(join(accountsDir(),`${id}.txt`),`${token}\n`)
+	await loadTokens($)
+	return id
+}
+
+async function addToken($: EngineInterface,text: string) {
 	await ready($)
 	rt.addSeq++
-	const path = join(rt.dir,`${id}.txt`)
-	if (text.trim() === '') {
-		if (await $.fs.exists(path)) await $.fs.remove(path)
-		await loadTokens($)
-		event($,`${L.label(id)} token removed.`,false)
-	} else {
-		const token = L.cleanToken(text)
-		if (!token) event($,'That is not a Claude token (sk-ant-...). Get one with: claude setup-token',false)
-		else {
-			await $.fs.write(path,`${token}\n`)
-			await loadTokens($)
-			event($,`${L.label(id)} token saved.`,false)
+	const t = L.parseTokenLine(text)
+	if (!t) event($,'That is not a Claude token (sk-ant-oat01-…). Connect an account, or run claude setup-token.',false)
+	else event($,`Connected ${L.label(await saveAccount($,t.name,t.token))}.`,false)
+	await publish($)
+}
+
+async function removeAccount($: EngineInterface,id: string) {
+	await ready($)
+	for (const path of [join(accountsDir(),`${id}.txt`),join(rt.dir,`${id}.txt`)]) if (await $.fs.exists(path)) await $.fs.remove(path)
+	await loadTokens($)
+	await changeSettings($,s => void (s.order = s.order.filter(x => x !== id)),`Removed ${L.label(id)}.`)
+}
+
+async function openUrl($: EngineInterface,url: string): Promise<boolean> {
+	const win = (await $.env.get('OS')) === 'Windows_NT'
+	// rundll32 takes the address as one argument: cmd would cut it at the first &
+	const tries = win ? [['rundll32','url.dll,FileProtocolHandler',url]] : [['xdg-open',url],['open',url]]
+	for (const argv of tries) {
+		try {
+			if ((await $.process.run(argv,{ timeoutMs: 10_000 })).exitCode === 0) return true
+		} catch {
+			// next opener
 		}
 	}
+	return false
+}
+
+async function connectAccount($: EngineInterface) {
+	await ready($)
+	rt.login = await O.start(Date.now())
+	rt.addSeq++
+	const ok = await openUrl($,rt.login.url)
+	event($,ok ? 'Authorize in the browser, then paste the code it shows.' : 'Open the link below, authorize, then paste the code it shows.',false)
+	await publish($)
+}
+
+async function finishConnect($: EngineInterface,text: string) {
+	const p = rt.login
+	rt.addSeq++
+	const c = O.parseCode(text)
+	if (!p || !c) {
+		event($,p ? 'Paste the whole code the page shows.' : 'Press Connect first.',false)
+		return publish($)
+	}
+	if (c.state && c.state !== p.state) {
+		event($,'That code belongs to another sign-in. Press Connect again.',true)
+		return publish($)
+	}
+	try {
+		const r = await $.http.fetch(O.TOKEN_URL,{ method: 'POST',headers: { 'content-type': 'application/json',accept: 'application/json' },body: O.tokenBody(p,c.code,c.state || p.state),timeoutMs: 30_000 })
+		const got = r.ok ? O.readToken(r.text) : null
+		if (!got) throw new Error(r.ok ? 'no token in the answer' : `${r.status} ${P.errMessage(r.text)}`)
+		rt.login = null
+		const id = await saveAccount($,got.email,got.token)
+		event($,`Connected ${L.label(id)}${got.email ? ` (${got.email})` : ''}.`,true)
+	} catch (err) {
+		event($,`Sign-in failed: ${errText(err).slice(0,140)}. Try again, or paste a token from claude setup-token.`,true)
+	}
+	await publish($)
+}
+
+/** The official flow in a terminal window of its own, for when the browser sign-in can't finish here. */
+async function setupTokenWindow($: EngineInterface) {
+	const win = (await $.env.get('OS')) === 'Windows_NT'
+	const tries = win
+		? [['cmd','/c','start','Claude setup-token','cmd','/k','claude','setup-token']]
+		: [['osascript','-e','tell application "Terminal" to do script "claude setup-token"'],['x-terminal-emulator','-e','claude setup-token']]
+	for (const argv of tries) {
+		try {
+			if ((await $.process.run(argv,{ timeoutMs: 10_000 })).exitCode === 0) {
+				event($,'claude setup-token opened in a new window: paste the token it prints into "Or paste a token".',false)
+				return publish($)
+			}
+		} catch {
+			// next terminal
+		}
+	}
+	event($,'Run claude setup-token in a terminal and paste the token here.',true)
 	await publish($)
 }
 
@@ -1011,9 +1105,12 @@ function makeActions($: EngineInterface): MenuActions {
 		page,
 		cycleMode: () => changeSettings($,s => void (s.mode = s.mode === 'switch' ? 'wait' : s.mode === 'wait' ? 'off' : 'switch'),'Mode changed.'),
 		setMode: (m: L.Mode) => changeSettings($,s => void (s.mode = m),`Mode: ${m === 'off' ? 'watch only' : m}.`),
-		setFirst: (id: string) => changeSettings($,s => void (s.order = [id,...s.order.filter(x => x !== id)]),`${L.label(id)} is the primary account.`),
+		setFirst: (id: string) => changeSettings($,s => void (s.order = [id,...accounts().filter(x => x !== id)]),`${L.label(id)} is the primary account.`),
 		setThreshold: (n: number) => changeSettings($,s => void (s.threshold = n),`Switching at ${n}%.`),
-		swapOrder: () => changeSettings($,s => void s.order.reverse(),'Account order changed.'),
+		swapOrder: () => {
+			const ids = accounts()
+			return changeSettings($,s => void (s.order = [...ids.slice(1),...ids.slice(0,1)]),ids.length > 1 ? `${L.label(ids[1])} is the primary account.` : 'Connect a second account to switch.')
+		},
 		cycleThreshold: () =>
 			changeSettings(
 				$,
@@ -1125,7 +1222,16 @@ function makeActions($: EngineInterface): MenuActions {
 			rt.addSeq++
 			return changeSettings($,s => void (s.continueText = text.trim() || L.DEFAULTS.continueText),`Auto continue sends "${text.trim() || L.DEFAULTS.continueText}".`)
 		},
-		setToken: (id: string,text: string) => setToken($,id,text),
+		addToken: (text: string) => addToken($,text),
+		removeAccount: (id: string) => removeAccount($,id),
+		connectAccount: () => connectAccount($),
+		finishConnect: (text: string) => finishConnect($,text),
+		cancelConnect: async () => {
+			rt.login = null
+			event($,'Sign-in cancelled.',false)
+			await publish($)
+		},
+		setupTokenWindow: () => setupTokenWindow($),
 		setProvText: (field: TextField,text: string) => {
 			rt.addSeq++
 			return editSel($,p => void (p[field] = text.trim()),`${field} ${text.trim() ? 'set' : 'cleared'}.`)
@@ -1309,6 +1415,13 @@ async function runCommand($: EngineInterface,args: string) {
 		return display(rt.settings.overdrive ? 'Claudia OVERDRIVE on.' : 'Claudia Overdrive off.')
 	}
 	if (arg === 'status') return display(statusText())
+	if (arg === 'login' || arg === 'connect') {
+		await connectAccount($)
+		rt.page = 'accounts'
+		await publish($)
+		await $.ui.open({ id: MENU_ID,title: 'Claudia',focus: true,closeOnEscape: true,rows: 40 })
+		return display(`Authorize in the browser, then paste the code into the Claudia panel. Link: ${rt.login?.url ?? ''}`)
+	}
 	if (arg === 'mode') {
 		const want = tail.toLowerCase()
 		if (!want) return display(`Lazy mode : ${rt.settings.lazy}. Change it: /claudia mode off|lite|full|ultra`)

@@ -107,23 +107,31 @@ test('tokens, provider fields and the band, from the panel',async ($,on) => {
 	on('http.fetch',() => ({ value: { status: 200,ok: true,headers: {},text: '{"data":[]}' } }))
 	const tok = `sk-ant-oat01-${'a'.repeat(40)}`
 
+	on('fs.list',($,e) => {
+		const dir = e.path.replace(/\\/g,'/').replace(/\/+$/,'')
+		const names = Object.keys(files)
+			.map(k => k.replace(/\\/g,'/'))
+			.filter(k => k.startsWith(`${dir}/`) && !k.slice(dir.length + 1).includes('/'))
+			.map(k => ({ name: k.slice(dir.length + 1),kind: 'file' as const,size: 1,mtimeMs: 0,isLink: false }))
+		return { value: names }
+	})
 	const ui = await $.ui.mount({ ...PANE,surface: 'terminal' })
-	await ui.input({ key: 'tok-ultra-0',text: `  ${tok}  ` })
-	expect(at('/.claudia/ultra.txt')).toBe(`${tok}\n`)
-	expect((await ui.find({ type: 'Text',text: /^ULTRA/ }))?.text).toBe('ULTRA    ')
-	await ui.input({ key: 'tok-ultra-1',text: 'nonsense' })
+	await ui.input({ key: 'tok-0',text: `ultra  ${tok}  ` })
+	expect(at('/.claudia/accounts/ultra.txt')).toBe(`${tok}\n`)
+	expect((await ui.find({ type: 'Text',text: /^ULTRA/ }))?.text).toBe('ULTRA            ')
+	await ui.input({ key: 'tok-1',text: 'nonsense' })
 	expect((await ui.find({ type: 'Text',text: /not a Claude token/ }))?.text).toContain('not a Claude token')
-	await ui.input({ key: 'tok-ultra-2',text: '' })
-	expect(at('/.claudia/ultra.txt')).toBe(undefined)
-
+	await ui.press({ key: 'rm-ultra' })
+	expect(at('/.claudia/accounts/ultra.txt')).toBe(undefined)
 	await ui.press({ key: 'tab-providers' })
-	await ui.input({ key: 'add-3',text: 'https://relay.example.com/v1 sk-x' })
+	await ui.input({ key: 'add-2',text: 'https://relay.example.com/v1 sk-x' })
 	const conf = () => JSON.parse(at('/.claudia/providers.json') ?? 'null')
-	await ui.input({ key: 'hdr-relay-4',text: '{"x-team": "core", "x-drop": null}' })
+	await ui.input({ key: 'hdr-relay-3',text: '{"x-team": "core", "x-drop": null}' })
+
 	expect(conf().providers[0].headers).toEqual({ 'x-team': 'core','x-drop': null })
-	await ui.input({ key: 'body-relay-4',text: '[1,2]' })
+	await ui.input({ key: 'body-relay-3',text: '[1,2]' })
 	expect((await ui.find({ type: 'Text',text: /needs a JSON object/ }))?.text).toContain('body needs a JSON object')
-	await ui.input({ key: 'end-relay-5',text: 'https://relay.example.com/x/{model}/chat' })
+	await ui.input({ key: 'end-relay-4',text: 'https://relay.example.com/x/{model}/chat' })
 	await ui.press({ key: 'stream' })
 	expect([conf().providers[0].endpoint,conf().providers[0].stream]).toEqual(['https://relay.example.com/x/{model}/chat',false])
 	await ui.unmount()
@@ -168,11 +176,8 @@ test('every choice is picked directly, not only cycled',async ($,on) => {
 		await ui.press({ key: 'th-90' })
 		expect(isOn(await ui.find({ key: 'th-90' }))).toBe(true)
 		expect(isOn(await ui.find({ key: 'th-95' }))).toBe(false)
-		await ui.press({ key: 'first-pro' })
-		expect(isOn(await ui.find({ key: 'first-pro' }))).toBe(true)
 		await ui.press({ key: 'mode-switch' })
 		await ui.press({ key: 'th-95' })
-		await ui.press({ key: 'first-ultra' })
 		await ui.unmount()
 	}
 
@@ -262,5 +267,77 @@ test('a provider with hundreds of models keeps the pane drawable',async ($,on) =
 	expect(((await ui.find({ key: 'main' }))?.props.options as unknown[]).length).toBe(64)
 	await ui.input({ key: 'model-openrouter-1',text: 'model-34',kind: 'change' })
 	expect(((await ui.find({ key: 'main' }))?.props.options as { value: string }[]).map(o => o.value)).toEqual(['vendor/model-34','vendor/model-340','vendor/model-341','vendor/model-342','vendor/model-343','vendor/model-344','vendor/model-345','vendor/model-346','vendor/model-347','vendor/model-348','vendor/model-349'])
+	await ui.unmount()
+})
+
+test('connecting accounts in the browser, as many as you like',async ($,on) => {
+	mock.clock(on)
+	mock.store(on)
+	mock.env(on,{ CLAUDIA_HOME: '/home/me/.claudia',OS: 'Windows_NT' })
+	const files: Record<string,string> = {}
+	const at = (end: string) => Object.entries(files).find(([k]) => k.replace(/\\/g,'/').endsWith(end))?.[1]
+	on('fs.exists',($,e) => ({ value: e.path in files }))
+	on('fs.read',($,e) => (e.path in files ? { value: files[e.path]! } : { deny: 'ENOENT' }))
+	on('fs.write',($,e) => {
+		files[e.path] = e.text
+		return { value: undefined }
+	})
+	on('fs.list',($,e) => {
+		const dir = e.path.replace(/\\/g,'/').replace(/\/+$/,'')
+		const names = Object.keys(files)
+			.map(k => k.replace(/\\/g,'/'))
+			.filter(k => k.startsWith(`${dir}/`))
+			.map(k => ({ name: k.slice(dir.length + 1),kind: 'file' as const,size: 1,mtimeMs: 0,isLink: false }))
+		return { value: names }
+	})
+	on('session.id',() => ({ value: 'sid' }))
+	on('ui.toast',() => ({ value: undefined }))
+	on('ui.invalidate',() => ({ value: undefined }))
+	const opened: string[][] = []
+	on('process.run',($,e) => {
+		opened.push([...e.argv])
+		return { value: { exitCode: 0,stdout: '',stderr: '',isStdoutTruncated: false,isStderrTruncated: false } }
+	})
+	const posted: { url: string; body: Record<string,unknown> }[] = []
+	let n = 0
+	on('http.fetch',($,e) => {
+		posted.push({ url: e.url,body: JSON.parse(String(e.init?.body ?? '{}')) })
+		n++
+		return { value: { status: 200,ok: true,headers: {} as Record<string,string>,text: JSON.stringify({ access_token: `sk-ant-oat01-${String(n).repeat(40)}`,account: { email_address: n === 1 ? 'Me.Work@example.com' : 'home@example.com' } }) } }
+	})
+
+	const ui = await $.ui.mount({ ...PANE,surface: 'terminal' })
+	expect((await ui.find({ type: 'Text',text: /none connected/ }))?.text).toBe('none connected')
+	expect(await ui.find({ key: 'first-ultra' })).toBe(undefined)
+
+	for (const round of [1,2]) {
+		await ui.press({ key: 'connect' })
+		const link = new URL(String((await ui.findAll({ type: 'Link' }))[0]!.props.href))
+		expect(opened[opened.length - 1]).toEqual(['rundll32','url.dll,FileProtocolHandler',link.toString()])
+		expect(`${link.origin}${link.pathname}`).toBe('https://claude.com/cai/oauth/authorize')
+		const q: Record<string,string> = {}
+		link.searchParams.forEach((v,k) => void (q[k] = v))
+		expect(q).toMatchObject({ code: 'true',client_id: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',response_type: 'code',scope: 'user:inference',code_challenge_method: 'S256' })
+		const state = link.searchParams.get('state')!
+		const codeKey = (await ui.findAll({ type: 'Input' })).find(x => x.key?.startsWith('code-'))!.key!
+		if (round === 1) {
+			await ui.input({ key: codeKey,text: 'abc#not-the-state' })
+			expect(posted).toHaveLength(0)
+			const again = (await ui.findAll({ type: 'Input' })).find(x => x.key?.startsWith('code-'))!.key!
+			await ui.input({ key: again,text: `the-code#${state}` })
+		} else {
+			await ui.input({ key: codeKey,text: `https://platform.claude.com/oauth/code/callback?code=second&state=${state}` })
+		}
+		const sent = posted[posted.length - 1]!
+		expect(sent.url).toBe('https://platform.claude.com/v1/oauth/token')
+		expect(sent.body).toMatchObject({ grant_type: 'authorization_code',code: round === 1 ? 'the-code' : 'second',state,client_id: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',redirect_uri: 'https://platform.claude.com/oauth/code/callback',expires_in: 31536000 })
+		expect(typeof sent.body.code_verifier).toBe('string')
+	}
+	expect(at('/.claudia/accounts/me.work.txt')).toBe(`sk-ant-oat01-${'1'.repeat(40)}\n`)
+	expect(at('/.claudia/accounts/home.txt')).toBe(`sk-ant-oat01-${'2'.repeat(40)}\n`)
+	expect(isOn(await ui.find({ key: 'first-home' }))).toBe(true)
+	await ui.press({ key: 'first-me.work' })
+	expect(isOn(await ui.find({ key: 'first-me.work' }))).toBe(true)
+	expect(await ui.find({ key: 'first-session' })).toBe(undefined)
 	await ui.unmount()
 })

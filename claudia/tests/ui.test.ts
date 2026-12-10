@@ -1,5 +1,6 @@
 import { describe,expect,test } from 'claude-code/testing'
 
+import * as O from '../hooks/oauth'
 import * as U from '../hooks/ui'
 
 const text = (segs: U.Seg[]) => segs.map(s => s.text).join('')
@@ -31,5 +32,21 @@ describe('drawing',() => {
 		expect(U.ago(0,5000,() => 'x')).toBe('')
 		expect(U.ago(1,7_200_000,() => '09:00')).toBe('09:00')
 		expect(U.cut('openrouter-extra',8)).toBe('openrou…')
+	})
+})
+
+describe('browser sign-in',() => {
+	test('the PKCE challenge matches RFC 7636',async () => {
+		expect(await O.challengeOf('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM')
+		expect(O.randomUrlSafe()).toMatch(/^[A-Za-z0-9_-]{43}$/)
+	})
+
+	test('a pasted code, or the whole callback address',async () => {
+		expect(O.parseCode(' abc#xyz ')).toEqual({ code: 'abc',state: 'xyz' })
+		expect(O.parseCode('abc')).toEqual({ code: 'abc',state: '' })
+		expect(O.parseCode('https://platform.claude.com/oauth/code/callback?code=c1&state=s1')).toEqual({ code: 'c1',state: 's1' })
+		expect(O.parseCode('')).toBe(null)
+		expect(O.readToken('{"access_token":"sk-ant-oat01-z","account":{"email_address":"a@b.c"}}')).toEqual({ token: 'sk-ant-oat01-z',email: 'a@b.c' })
+		expect(O.readToken('{"error":"invalid_grant"}')).toBe(null)
 	})
 })

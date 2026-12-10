@@ -7,7 +7,7 @@ export type Mode = 'switch' | 'wait' | 'off'
 export type Settings = {
 	/** switch: change accounts at the threshold; wait: one account, wait at the threshold; off: watch only */
 	mode: Mode
-	/** account ids by priority, first is the primary */
+	/** account ids by priority, first is the primary; accounts not listed follow, by name */
 	order: string[]
 	/** percent (1-100) at which an account counts as full */
 	threshold: number
@@ -36,7 +36,7 @@ export type Settings = {
 
 export const DEFAULTS: Settings = {
 	mode: 'switch',
-	order: ['ultra','pro'],
+	order: [],
 	threshold: 95,
 	returnToPrimary: true,
 	overdrive: false,
@@ -53,7 +53,8 @@ export const DEFAULTS: Settings = {
 	toasts: true,
 }
 
-export const KNOWN_ACCOUNTS = ['ultra','pro'] as const
+/** Token files an older layout kept beside the settings, read as accounts of these names. */
+export const LEGACY_ACCOUNTS = ['ultra','pro'] as const
 
 /** Marker that only the light worker's system prompt carries. */
 export const LIGHT_MARKER = 'CLAUDIA-LIGHT-WORKER'
@@ -93,12 +94,7 @@ export function normalizeSettings(raw: unknown): Settings {
 	if (raw === null || typeof raw !== 'object') return s
 	const r = raw as Record<string,unknown>
 	if (r.mode === 'switch' || r.mode === 'wait' || r.mode === 'off') s.mode = r.mode
-	if (Array.isArray(r.order)) {
-		const order = r.order.filter((x): x is string => typeof x === 'string' && (KNOWN_ACCOUNTS as readonly string[]).includes(x))
-		const unique = [...new Set(order)]
-		for (const id of KNOWN_ACCOUNTS) if (!unique.includes(id)) unique.push(id)
-		s.order = unique
-	}
+	if (Array.isArray(r.order)) s.order = [...new Set(r.order.filter((x): x is string => typeof x === 'string' && accountId(x) === x))]
 	if (typeof r.threshold === 'number' && Number.isFinite(r.threshold)) s.threshold = clamp(Math.round(r.threshold),50,100)
 	for (const k of ['returnToPrimary','overdrive','fire','autoContinue','promptEdit','lazySubagents','lazyMap','band','statusLine','toasts'] as const) {
 		if (typeof r[k] === 'boolean') s[k] = r[k]
@@ -107,6 +103,29 @@ export function normalizeSettings(raw: unknown): Settings {
 	if ((LEVELS as readonly unknown[]).includes(r.lazy)) s.lazy = r.lazy as Level
 	if (Array.isArray(r.promptOff)) s.promptOff = [...new Set(r.promptOff.filter((x): x is string => typeof x === 'string' && x !== ''))].slice(0,200)
 	return s
+}
+
+/** An account's id from a name or an email: lower case letters, digits, . _ - */
+export function accountId(name: string): string {
+	const id = name
+		.trim()
+		.toLowerCase()
+		.replace(/@.*$/,'')
+		.replace(/[^a-z0-9._-]+/g,'-')
+		.replace(/^[-.]+|[-.]+$/g,'')
+		.slice(0,40)
+	return id === BASE ? `${BASE}-2` : id
+}
+
+/** The accounts in priority order: the order kept for those that exist, then the rest by name. */
+export const orderOf = (order: readonly string[],ids: readonly string[]) => [...order.filter(id => ids.includes(id)),...ids.filter(id => !order.includes(id)).sort()]
+
+/** "name sk-ant-..." or a token alone. */
+export function parseTokenLine(text: string): { name: string; token: string } | null {
+	const token = cleanToken(text)
+	if (!token) return null
+	const name = text.replace(token,' ').replace(/[^\w@.\s-]/g,' ').trim().split(/\s+/)[0] ?? ''
+	return { name: accountId(name),token }
 }
 
 export const clamp = (n: number,lo: number,hi: number) => Math.min(hi,Math.max(lo,n))

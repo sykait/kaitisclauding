@@ -26,7 +26,12 @@ export type MenuActions = {
 	toggleFire: () => Promise<void>
 	toggleAutoContinue: () => Promise<void>
 	setContinueText: (text: string) => Promise<void>
-	setToken: (id: string,text: string) => Promise<void>
+	addToken: (text: string) => Promise<void>
+	removeAccount: (id: string) => Promise<void>
+	connectAccount: () => Promise<void>
+	finishConnect: (text: string) => Promise<void>
+	cancelConnect: () => Promise<void>
+	setupTokenWindow: () => Promise<void>
 	reloadTokens: () => Promise<void>
 	addProvider: (text: string) => Promise<void>
 	addFromCatalog: (entryId: string) => Promise<void>
@@ -104,7 +109,7 @@ type RenderEvent = Parameters<EngineInterface['ui']['resolve']>[0]
 
 export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,act: MenuActions) {
 	const tbl = $.ui.resolve(e)
-	const { Box,Text,Button,Input,Select } = tbl
+	const { Box,Text,Button,Input,Select,Link } = tbl
 	const props = (e as { props?: { bodyColumns?: number } }).props
 	const width = Math.max(44,Math.min(120,props?.bodyColumns ?? 80))
 	const inner = width - 6
@@ -262,7 +267,7 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 	const meterW = Math.max(10,Math.min(28,inner - 46))
 
 	const accountRow = (a: ClaudiaAccountView) => {
-		const isActive = !using && (a.id === view.active || (view.active === null && a.id === L.BASE))
+		const isActive = !using && (a.id === view.active || (view.active === null && (a.id === L.BASE || a.id === view.accounts[0]?.id)))
 		const isLight = s.overdrive && a.id === view.light && !isActive
 		const state = STATE[a.state] ?? { text: a.state,tone: C.dim }
 		return (
@@ -272,42 +277,72 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 						{isActive ? '▶ ' : isLight ? '◆ ' : '  '}
 					</Text>
 					<Text color={isActive ? C.text : C.dim} bold>
-						{a.label.padEnd(9)}
+						{cut(a.label,16).padEnd(17)}
 					</Text>
 					<Text color={state.tone}>● {state.text.padEnd(20)}</Text>
-					<Text color={C.dim}>
-						{a.freeAt > now ? `frees ${L.fmtClock(a.freeAt,now)}` : a.updatedAt > 0 ? `read ${ago(a.updatedAt,now,L.fmtClock)}` : ''}
-					</Text>
+					<Box flexGrow={1}>
+						<Text color={C.dim}>
+							{a.freeAt > now ? `frees ${L.fmtClock(a.freeAt,now)}` : a.updatedAt > 0 ? `read ${ago(a.updatedAt,now,L.fmtClock)}` : ''}
+						</Text>
+					</Box>
+					{a.id === L.BASE ? null : (
+						<Button key={`rm-${a.id}`} plain onPress={() => act.removeAccount(a.id)}>
+							<Text color={C.dim}>✕ remove</Text>
+						</Button>
+					)}
 				</Box>
-				{a.hasToken &&
-					a.windows.map(w => (
-						<Box key={`w-${a.id}-${w.name}`} flexDirection="row">
-							<Text color={C.dim}>{`    ${L.windowLabel(w.name).padEnd(4)}`}</Text>
-							{bar(w.util,meterW,s.threshold,toneOf(w.util))}
-							<Text color={toneOf(w.util)} bold>{` ${String(Math.round(w.util)).padStart(3)}%`}</Text>
-							<Text color={C.dim}>{w.resetAt > now ? `  ↻ ${L.fmtClock(w.resetAt,now)} · ${L.fmtDuration(w.resetAt - now)}` : ''}</Text>
-						</Box>
-					))}
-				{a.id === L.BASE && dim("    Claude Code's own login. Add Ultra and Pro tokens to switch between accounts.")}
+				{a.windows.map(w => (
+					<Box key={`w-${a.id}-${w.name}`} flexDirection="row">
+						<Text color={C.dim}>{`    ${L.windowLabel(w.name).padEnd(4)}`}</Text>
+						{bar(w.util,meterW,s.threshold,toneOf(w.util))}
+						<Text color={toneOf(w.util)} bold>{` ${String(Math.round(w.util)).padStart(3)}%`}</Text>
+						<Text color={C.dim}>{w.resetAt > now ? `  ↻ ${L.fmtClock(w.resetAt,now)} · ${L.fmtDuration(w.resetAt - now)}` : ''}</Text>
+					</Box>
+				))}
+				{a.id === L.BASE && dim("    Claude Code's own login. Connect accounts below to switch between them.")}
 			</Box>
 		)
 	}
 
-	const tokens = view.accounts.filter(a => a.hasToken && a.id !== L.BASE).length
+	const connected = view.accounts.filter(a => a.id !== L.BASE)
+	const step = (n: string,t: string) => (
+		<Text>
+			<Text color={C.accent} bold>{`   ${n} `}</Text>
+			<Text color={C.text}>{t}</Text>
+		</Text>
+	)
 
 	const accountsPage = (): RenderChildren[] => [
 		card(
 			'accounts',
 			s.overdrive ? 'ACCOUNTS  ▲▲ OVERDRIVE' : 'ACCOUNTS',
-			dim(using ? `not used while ${using.id} is on` : `${s.mode} · ${s.threshold}%`),
+			dim(using ? `not used while ${using.id} is on` : connected.length ? `${connected.length} connected · ${s.mode} at ${s.threshold}%` : 'none connected'),
 			view.accounts.map(accountRow),
 			s.overdrive && !using,
 		),
-		card('tokens','TOKENS',dim(`${tokens} of 2 · ${view.dir}`),[
-			field('tok-ultra','Ultra token','','paste sk-ant-oat01-… from claude setup-token · empty removes',v => act.setToken('ultra',v)),
-			field('tok-pro','Pro token','','paste sk-ant-oat01-… · empty removes',v => act.setToken('pro',v)),
-			setting('tokens','8','Read the files again',dim(`${tokens} found`),act.reloadTokens),
-		]),
+		card(
+			'connect',
+			'CONNECT AN ACCOUNT',
+			dim('as many as you like'),
+			view.connect
+				? [
+						step('1','Authorize Claude in the browser that opened.'),
+						<Box flexDirection="row">
+							<Text color={C.dim}>{'     or open  '}</Text>
+							<Link href={view.connect.url} label="the sign-in page" />
+						</Box>,
+						step('2','Copy the code the page shows and paste it here:'),
+						<Input key={`code-${seq}`} label="     Code          " placeholder="paste the code, then Enter" submitLabel="connect" autoFocus onSubmit={v => void act.finishConnect(v)} />,
+						setting('cancel','x','Cancel',dim(`started ${ago(view.connect.startedAt,now,L.fmtClock)}`),act.cancelConnect),
+					]
+				: [
+						setting('connect','c','Connect a Claude account',dim('opens the browser, like /login'),act.connectAccount),
+						field('tok','Or paste a token','','sk-ant-oat01-…  or  name sk-ant-oat01-…',act.addToken),
+						setting('setup','w','Run claude setup-token',dim('in a new terminal window, then paste its token'),act.setupTokenWindow),
+						setting('tokens','8','Read the token files',dim(`${view.dir}/accounts`),act.reloadTokens),
+					],
+			view.connect !== null,
+		),
 		card('settings','SWITCHING',dim('1–7'),[
 			setting(
 				'mode',
@@ -320,7 +355,9 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 				'order',
 				'2',
 				'Primary account',
-				pills('first',L.KNOWN_ACCOUNTS.map(id => ({ value: id,label: L.label(id) })),s.order[0] ?? '',act.setFirst),
+				connected.length
+					? pills('first',connected.map(a => ({ value: a.id,label: a.label })),connected[0]?.id ?? '',act.setFirst)
+					: dim('connect an account first'),
 				act.swapOrder,
 			),
 			setting(
@@ -331,7 +368,7 @@ export function renderMenu($: EngineInterface,e: RenderEvent,view: ClaudiaView,a
 				act.cycleThreshold,
 			),
 			setting('return','4','Return to primary',sw(s.returnToPrimary),act.toggleReturn),
-			setting('overdrive','5','Overdrive',sw(s.overdrive),act.toggleOverdrive),
+			setting('overdrive','5','Overdrive',connected.length >= 2 ? sw(s.overdrive) : <Text color={C.dim}>{s.overdrive ? '━━● on · needs two accounts' : '○━━ off · needs two accounts'}</Text>,act.toggleOverdrive),
 			setting('fire','6','Fire effect',sw(s.fire),act.toggleFire),
 			setting('auto','7','Continue on reset',sw(s.autoContinue),act.toggleAutoContinue),
 			field('cont','Continue text',s.continueText,'what is sent when a limit resets',act.setContinueText),

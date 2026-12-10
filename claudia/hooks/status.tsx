@@ -45,10 +45,11 @@ export function renderStatusLine($: EngineInterface,e: RenderEvent,view: Claudia
 				</Text>,
 			)
 		}
-		for (const a of view.accounts) {
-			if (!a.hasToken && a.id !== L.BASE) continue
-			const isActive = a.id === view.active || (view.active === null && a.id === L.BASE)
-			const isLight = s.overdrive && a.id === view.light && a.id !== view.active
+		const first = view.accounts[0]?.id
+		const shown = view.accounts.filter(a => a.id === (view.active ?? first) || (s.overdrive && a.id === view.light))
+		for (const a of shown) {
+			const isActive = a.id === (view.active ?? first)
+			const isLight = !isActive
 			const main = a.windows[0]
 			const tone = a.state === 'bad-token' ? C.err : main ? ({ ok: C.ok,warn: C.warn,err: C.err })[level(main.util,s.threshold)] : C.dim
 			parts.push(divider)
@@ -73,6 +74,8 @@ export function renderStatusLine($: EngineInterface,e: RenderEvent,view: Claudia
 				</Text>,
 			)
 		}
+		const more = view.accounts.length - shown.length
+		if (more > 0) parts.push(<Text color={C.dim}>{`  +${more} more`}</Text>)
 		if (s.overdrive) parts.push(<Text color={C.accent} bold>{'  OVERDRIVE'}</Text>)
 	}
 

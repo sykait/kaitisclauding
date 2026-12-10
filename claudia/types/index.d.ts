@@ -102,6 +102,8 @@ export type ClaudiaView = {
 	addSeq: number
 	dir: string
 	promptInfo: string
+	/** a browser sign-in waiting for its code */
+	connect: { url: string; startedAt: number } | null
 	sections: ClaudiaSectionView[]
 	stats: ClaudiaStats
 }
